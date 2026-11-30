@@ -453,7 +453,7 @@ start_stage() { record start; }; complete_stage() { record complete; }
 grant_snapshot() { record "snapshot $1"; }
 a() { record "a $1"; if [[ $1 == submit && $FAIL == submit ]]; then return 1; fi; echo '{}'; }
 k() { record k; echo '{}'; }
-jq() { if [[ $* == *metadata.uid* ]]; then echo uid; else echo name; fi; }
+jq() { cat >/dev/null; if [[ $* == *metadata.uid* ]]; then echo uid; else echo name; fi; }
 uv() { record "$*"; for arg in "$@"; do [[ $arg != "$FAIL" ]] || return 1; done; }
 timeout() { record wait; [[ $FAIL != wait ]]; }
 """
@@ -464,6 +464,7 @@ timeout() { record wait; [[ $FAIL != wait ]]; }
                     [str(BASH), str(script)],
                     cwd=directory,
                     env={**os.environ, "FAIL": fail},
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=15,
