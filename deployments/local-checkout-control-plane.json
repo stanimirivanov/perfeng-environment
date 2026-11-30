@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "controlPlane": {
+    "sourceRepository": "https://github.com/stanimirivanov/perfeng-control-plane.git",
+    "sourceRevision": "2a74a20f69773fd9d43072e41668087612cdbf9e",
+    "image": "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:e251a378be0915c68f30c7c1e5fa523ecd6d3efaae996b430933718c19e9c3b3"
+  },
+  "deployment": {
+    "repository": "https://github.com/stanimirivanov/perfeng-k8s.git",
+    "revision": "226554ce56be6ff73dccb40d1329e7d7b0c47457",
+    "chart": {
+      "path": "charts/control-plane",
+      "version": "0.4.0"
+    },
+    "runtimeBundle": {
+      "path": "bundles/local-kind-checkout/1.0.0",
+      "version": "1.0.0",
+      "contractsVersion": "registry",
+      "entryContractsVersions": [
+        "0.13.0"
+      ]
+    },
+    "runtimePackage": {
+      "path": "packages/runtime-inputs/local-kind-checkout-1.0.0",
+      "version": "1.0.0",
+      "provenanceRevision": "9d2c153608ce19552ada82291dd7c74cc118e44f"
+    },
+    "runtimeResources": {
+      "runtimeConfigMap": "perfeng-control-plane-runtime-315a2eede8ff",
+      "registryConfigMap": "perfeng-runtime-registry-dc50bed2238f"
+    }
+  }
+}

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import ipaddress
 import json
 import re
 import subprocess
@@ -10,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -22,12 +25,21 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOCK = ROOT / "deployments" / "local-control-plane.json"
 DEFAULT_K8S_ROOT = ROOT.parent / "perfeng-k8s"
 DEFAULT_CONTROL_PLANE_ROOT = ROOT.parent / "perfeng-control-plane"
+DEFAULT_INFRASTRUCTURE_ROOT = ROOT.parent / "k8s-infrastructure"
+CHECKOUT_LOCK = "deployments/local-checkout-control-plane.json"
+CHECKOUT_BUNDLE = "bundles/local-kind-checkout/1.0.0"
+CHECKOUT_DESCRIPTOR = "identities/checkout-environment.json"
+INFRASTRUCTURE_REPOSITORY = "https://github.com/stanimirivanov/k8s-infrastructure"
+INFRASTRUCTURE_CONFIGURATION = "clusters/local-kind/iac-pilot/main.tf"
 CONTROL_PLANE_REPOSITORY = "https://github.com/stanimirivanov/perfeng-control-plane.git"
 DEPLOYMENT_REPOSITORY = "https://github.com/stanimirivanov/perfeng-k8s.git"
 CONTROL_PLANE_IMAGE = re.compile(
     r"ghcr\.io/stanimirivanov/perfeng-control-plane@sha256:[0-9a-f]{64}"
 )
 REVISION = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+CLUSTER_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+CLUSTER_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 REPOSITORY_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 RUNTIME_CONFIG_MAP = re.compile(r"perfeng-control-plane-runtime-[0-9a-f]{12}")
@@ -54,6 +66,19 @@ class DeploymentLock:
     package_provenance_revision: str = ""
 
 
+@dataclass(frozen=True)
+class CheckoutBinding:
+    """The owner-reviewed target and immutable checkout deployment identity."""
+
+    cluster_name: str
+    cluster_uid: str
+    api_server: str
+
+    @property
+    def context(self) -> str:
+        return f"kind-{self.cluster_name}"
+
+
 def mapping(value: Any, fields: set[str], location: str) -> Mapping[str, Any]:
     """Return an exact string-keyed object or reject it."""
     if (
@@ -70,6 +95,49 @@ def string(value: Any, pattern: re.Pattern[str], location: str) -> str:
     if not isinstance(value, str) or pattern.fullmatch(value) is None:
         raise ValueError(f"Invalid {location}")
     return value
+
+
+def validate_checkout_binding(
+    value: Any, revision: str, lock_sha256: str, fingerprint: str
+) -> CheckoutBinding:
+    """Refuse a malformed or mismatched private checkout binding offline."""
+    binding = mapping(
+        value,
+        {
+            "schemaVersion",
+            "environmentRevision",
+            "deploymentLockSha256",
+            "profileFingerprint",
+            "clusterName",
+            "clusterUID",
+            "apiServer",
+        },
+        "checkout binding",
+    )
+    if type(binding["schemaVersion"]) is not int or binding["schemaVersion"] != 1:
+        raise ValueError("Unsupported checkout binding version")
+    if (
+        string(binding["environmentRevision"], REVISION, "binding revision") != revision
+        or string(binding["deploymentLockSha256"], SHA256, "binding lock digest") != lock_sha256
+        or string(binding["profileFingerprint"], SHA256, "binding profile fingerprint")
+        != fingerprint
+    ):
+        raise ValueError("Checkout binding differs from the reviewed revision, lock or profile")
+    name = string(binding["clusterName"], CLUSTER_NAME, "binding cluster name")
+    uid = string(binding["clusterUID"], CLUSTER_UID, "binding cluster UID")
+    endpoint = binding["apiServer"]
+    if not isinstance(endpoint, str):
+        raise ValueError("Invalid checkout binding API endpoint")
+    try:
+        url = urlsplit(endpoint)
+        host = ipaddress.ip_address(url.hostname or "")
+        port = url.port
+    except ValueError:
+        raise ValueError("Invalid checkout binding API endpoint") from None
+    authority = f"[{host}]" if host.version == 6 else str(host)
+    if not host.is_loopback or not port or endpoint != f"https://{authority}:{port}":
+        raise ValueError("Checkout binding requires an explicit HTTPS loopback API endpoint")
+    return CheckoutBinding(name, uid, endpoint)
 
 
 def portable_path(value: Any, location: str) -> str:
@@ -265,6 +333,64 @@ def validate_deployment_source(lock: DeploymentLock, read: Callable[[str], bytes
         raise ValueError("Runtime entry contracts versions differ from the explicit selection")
     for relative in required:
         read(f"{lock.bundle_path}/{relative}")
+
+
+def checkout_profile(
+    lock: DeploymentLock, k8s_root: Path, infrastructure_root: Path
+) -> tuple[dict[str, Any], str]:
+    """Read the selected checkout profile and compare it to its reviewed Infrastructure bytes."""
+    if (
+        lock.bundle_path != CHECKOUT_BUNDLE
+        or lock.entry_contracts_versions != ("0.13.0",)
+        or lock.contracts_version != "registry"
+    ):
+        raise ValueError("Checkout requires the reviewed checkout-only runtime bundle")
+    read = revision_reader(k8s_root, DEPLOYMENT_REPOSITORY, lock.deployment_revision)
+    prefix = f"{lock.bundle_path}/"
+    manifest = json.loads(read(prefix + "registry.json"), object_pairs_hook=unique_object)
+    entries = manifest["entries"]
+    if len(entries) != 1 or entries[0]["testId"] != "checkout-api" or "benchmark" in entries[0]:
+        raise ValueError("Checkout registry must select only checkout-api")
+    raw_descriptor = read(prefix + CHECKOUT_DESCRIPTOR)
+    descriptor = json.loads(raw_descriptor, object_pairs_hook=unique_object)
+    profile = descriptor["cluster"]
+    fingerprint = hashlib.sha256(
+        json.dumps(profile, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    selected = {
+        "id": "local-kind-checkout-linux",
+        "version": "1.0.0",
+        "sha256": hashlib.sha256(raw_descriptor).hexdigest(),
+        "fingerprint": fingerprint,
+    }
+    if (
+        entries[0]["environment"] != selected
+        or descriptor["id"] != selected["id"]
+        or descriptor["version"] != selected["version"]
+        or descriptor["platform"] != "linux-amd64"
+        or descriptor["source"]["repository"] != INFRASTRUCTURE_REPOSITORY
+        or profile["configuration"] != INFRASTRUCTURE_CONFIGURATION
+    ):
+        raise ValueError("Checkout registry differs from the reviewed Linux kind profile")
+    infrastructure_revision = string(
+        descriptor["source"]["gitSha"], REVISION, "checkout Infrastructure revision"
+    )
+    read_infra = revision_reader(
+        infrastructure_root, INFRASTRUCTURE_REPOSITORY, infrastructure_revision
+    )
+    if hashlib.sha256(read_infra(INFRASTRUCTURE_CONFIGURATION)).hexdigest() != profile["sha256"]:
+        raise ValueError("Checkout profile differs from the reviewed Infrastructure configuration")
+    read_provenance = revision_reader(
+        k8s_root, DEPLOYMENT_REPOSITORY, lock.package_provenance_revision
+    )
+    for path, digest in json.loads(
+        read(prefix + "provenance.json"), object_pairs_hook=unique_object
+    )["files"].items():
+        if hashlib.sha256(read_provenance(prefix + path)).hexdigest() != digest:
+            raise ValueError("Checkout bundle provenance differs from the reviewed source")
+        if hashlib.sha256(read(prefix + path)).hexdigest() != digest:
+            raise ValueError("Checkout bundle bytes differ from the recorded provenance")
+    return descriptor, fingerprint
 
 
 def validate(

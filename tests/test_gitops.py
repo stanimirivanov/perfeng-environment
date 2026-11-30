@@ -35,6 +35,30 @@ class GitOpsTests(unittest.TestCase):
     def test_consumer_configuration_is_valid(self) -> None:
         self.assertIsNone(gitops.validate_configuration())
 
+    def test_checkout_graph_keeps_only_checkout_children_and_manual_activation(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        applications = gitops.validate_checkout_configuration(root)
+        self.assertEqual(
+            set(applications), {"control-plane", "postgres", "seaweedfs", "sample-sut"}
+        )
+        control_plane = applications["control-plane"]["spec"]
+        self.assertFalse(control_plane["syncPolicy"]["automated"]["enabled"])
+        self.assertEqual(
+            [source["targetRevision"] for source in control_plane["sources"]],
+            ["226554ce56be6ff73dccb40d1329e7d7b0c47457"] * 2,
+        )
+        values = control_plane["sources"][0]["helm"]["valuesObject"]
+        self.assertEqual(
+            [entry["path"] for entry in values["registryItems"]],
+            [
+                "jobs/analysis.yaml",
+                "jobs/checkout.json",
+                "jobs/reporting.yaml",
+                "policies/checkout-smoke.json",
+                "registry.json",
+            ],
+        )
+
     def test_project_sources_are_limited_to_child_application_repositories(self) -> None:
         applications = [
             {"spec": {"source": {"repoURL": gitops.REPOSITORY_URL}}},

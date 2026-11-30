@@ -1,0 +1,50 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: perfeng-local-checkout-control-plane
+  namespace: argocd
+  labels:
+    app.kubernetes.io/managed-by: perfeng-environment
+    perfeng.io/environment: local-checkout
+    perfeng.io/workload: control-plane
+spec:
+  project: perfeng-local-checkout
+  sources:
+  - repoURL: https://github.com/stanimirivanov/perfeng-k8s.git
+    targetRevision: 226554ce56be6ff73dccb40d1329e7d7b0c47457
+    path: charts/control-plane
+    helm:
+      releaseName: control-plane
+      valuesObject:
+        image: ghcr.io/stanimirivanov/perfeng-control-plane@sha256:e251a378be0915c68f30c7c1e5fa523ecd6d3efaae996b430933718c19e9c3b3
+        imagePullSecret: perfeng-control-plane-registry
+        executionNamespace: perf-generators
+        httpPort: 8080
+        runtimeConfigMap: perfeng-control-plane-runtime-315a2eede8ff
+        runtimeSecret: perfeng-control-plane-runtime
+        authenticationSecret: perfeng-control-plane-authentication
+        registryConfigMap: perfeng-runtime-registry-dc50bed2238f
+        registryItems:
+        - key: jobs--analysis.yaml
+          path: jobs/analysis.yaml
+        - key: jobs--checkout.json
+          path: jobs/checkout.json
+        - key: jobs--reporting.yaml
+          path: jobs/reporting.yaml
+        - key: policies--checkout-smoke.json
+          path: policies/checkout-smoke.json
+        - key: registry.json
+          path: registry.json
+  - repoURL: https://github.com/stanimirivanov/perfeng-k8s.git
+    targetRevision: 226554ce56be6ff73dccb40d1329e7d7b0c47457
+    path: packages/runtime-inputs/local-kind-checkout-1.0.0
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: perf-platform
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=false

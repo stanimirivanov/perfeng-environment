@@ -717,6 +717,29 @@ repository policy and GitOps composition validation together. A repository
 policy failure stops the harness before GitOps validation. Follow the policy
 diagnostic, then rerun the harness.
 
+## Checkout-only installation stops
+
+Follow the [checkout fresh-install procedure](checkout-fresh-install.md). For
+an offline preview refusal, compare the clean Environment checkout, lock digest,
+and profile fingerprint with the approved private binding. For a live refusal,
+recheck the dedicated kind context, endpoint, and `kube-system` UID before any
+mutation. A different UID requires a new target review.
+
+If substrate preflight reports an existing checkout workload namespace without
+the exact owned root, stop first-install preparation and review retained
+resources with their owners. If it cannot verify namespace absence, check the
+bound target's API and the operator's namespace read access before retrying.
+Once the root creates the reviewed namespaces and child Applications, verify
+private delivery of the foundation Secrets before waiting for PostgreSQL and
+SeaweedFS health.
+
+For a preparation Job failure or timeout, retain the Job and its owned Pod,
+capture their UIDs and terminal status, and inspect affected state before
+authorizing a retry. Preserve a mismatched policy object for its storage owner
+to investigate. If the synced observation fails, compare the actual Application
+revisions, workload health and ConfigMap bytes with the reviewed selection
+before handing over to the Run operator.
+
 ## M04 runtime cutover
 
 Follow the [runtime deployment guide](kubernetes-runtime-deployment.md).
