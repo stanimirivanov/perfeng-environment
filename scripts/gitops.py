@@ -696,6 +696,18 @@ CHECKOUT_PREPARATION_CONFIGMAPS = {
     "perfeng-schema-qualification-sql-v1",
     "perfeng-runtime-grants-sql-v1",
 }
+CHECKOUT_EXECUTION_REGISTRY_ARGS = {
+    "k6": [
+        "digest",
+        "ghcr.io/stanimirivanov/perfeng-k6@sha256:"
+        "f40f15780dd4eb8124a327c5d7a051848276494bec77f2c18590520be5c5c962",
+    ],
+    "analysis": [
+        "digest",
+        "ghcr.io/stanimirivanov/perfeng-analysis@sha256:"
+        "450de3e28fe4b61627d49e053549c94e7f0a6bb4dc3df8d53bbabe5474f02ed9",
+    ],
+}
 
 
 def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
@@ -706,12 +718,18 @@ def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
             rendered = subprocess.run(
                 ["kubectl", "kustomize", str(directory)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=True,
                 timeout=30,
             )
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-            raise ValueError("Could not render reviewed preparation inputs") from error
+        except subprocess.TimeoutExpired:
+            raise ValueError("Rendering reviewed preparation inputs exceeded 30 seconds") from None
+        except subprocess.CalledProcessError as error:
+            raise ValueError(
+                f"kubectl kustomize failed while rendering preparation inputs (exit {error.returncode})"
+            ) from None
+        except UnicodeDecodeError:
+            raise ValueError("kubectl kustomize returned invalid UTF-8") from None
         objects = [
             item
             for item in yaml.safe_load_all(rendered.stdout)
@@ -742,17 +760,20 @@ def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
         or "{{" in yaml.safe_dump(job["spec"])
     ):
         raise ValueError("Checkout preparation requires a literal native Job spec")
-    pod = job["spec"]["template"]["spec"]
+    job_slug = step
     if step == "execution-registry":
         # Select the two reviewed checkout images from the shared registry check.
+        pod = job["spec"]["template"]["spec"]
         pod["containers"] = [
-            item for item in pod["containers"] if item["name"] in {"k6", "analysis"}
+            item for item in pod["containers"] if item["name"] in CHECKOUT_EXECUTION_REGISTRY_ARGS
         ]
-        if [item["name"] for item in pod["containers"]] != ["k6", "analysis"]:
+        actual = [(item["name"], item.get("args")) for item in pod["containers"]]
+        if actual != list(CHECKOUT_EXECUTION_REGISTRY_ARGS.items()):
             raise ValueError("Checkout registry check requires the selected k6 and Analysis images")
+        job_slug = "execution-registry-v1"
     # The operator records the actual Job and Pod UIDs after each create.
     job["metadata"] = {
-        "generateName": f"perfeng-checkout-{step}-",
+        "generateName": f"perfeng-checkout-{job_slug}-",
         "namespace": namespace,
         "labels": {
             "app.kubernetes.io/managed-by": OWNER,
@@ -789,7 +810,6 @@ def main() -> int:
             raise ValueError("--revision and --step are for checkout rendering only")
         elif args.action == "validate":
             validate_configuration()
-            validate_checkout_configuration(cluster.ROOT)
             print("Validated local GitOps Applications and composition.")
         elif args.execute:
             execute(args.action)

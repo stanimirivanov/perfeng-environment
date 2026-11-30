@@ -7,8 +7,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -166,7 +168,12 @@ class ReleaseExternalStateTests(unittest.TestCase):
                 native = yaml.safe_load(gitops.render_checkout_preparation(step))
                 self.assertEqual(native["apiVersion"], "batch/v1")
                 self.assertEqual(native["kind"], "Job")
-                self.assertEqual(native["metadata"]["generateName"], f"perfeng-checkout-{step}-")
+                name = (
+                    "perfeng-checkout-execution-registry-v1-"
+                    if step == "execution-registry"
+                    else f"perfeng-checkout-{step}-"
+                )
+                self.assertEqual(native["metadata"]["generateName"], name)
                 self.assertEqual(native["metadata"]["namespace"], expected["metadata"]["namespace"])
                 self.assertNotIn("{{workflow", yaml.safe_dump(native))
                 pod = expected["spec"]["template"]["spec"]
@@ -180,8 +187,43 @@ class ReleaseExternalStateTests(unittest.TestCase):
                 self.assertEqual(native["spec"], expected["spec"])
                 self.assertNotIn("ttlSecondsAfterFinished", native["spec"])
 
+    def test_checkout_registry_preparation_refuses_drift_in_selected_digest(self) -> None:
+        filename = "prepare-execution-registry.yaml"
+        template = (DIRECTORY / filename).read_text(encoding="utf-8")
+        for selected_digest in (
+            "f40f15780dd4eb8124a327c5d7a051848276494bec77f2c18590520be5c5c962",
+            "450de3e28fe4b61627d49e053549c94e7f0a6bb4dc3df8d53bbabe5474f02ed9",
+        ):
+            with self.subTest(digest=selected_digest), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = root / "gitops/release-workflows" / filename
+                path.parent.mkdir(parents=True)
+                path.write_text(template.replace(selected_digest, "1" * 64), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "selected k6 and Analysis images"):
+                    gitops.render_checkout_preparation("execution-registry", root)
+
     def test_checkout_preparation_selects_only_existing_immutable_inputs(self) -> None:
-        objects = list(yaml.safe_load_all(gitops.render_checkout_preparation("configmaps")))
+        configmaps = [
+            {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": name, "namespace": "perf-platform"},
+                "immutable": True,
+            }
+            for name in (
+                "perfeng-external-state-scripts-v1",
+                "perfeng-schema-qualification-sql-v1",
+                "perfeng-runtime-grants-sql-v1",
+                "perfeng-release-verifiers-v3",
+            )
+        ]
+        command = ["kubectl", "kustomize", str(DIRECTORY)]
+        result = subprocess.CompletedProcess(command, 0, stdout=yaml.safe_dump_all(configmaps))
+        with patch.object(gitops.subprocess, "run", return_value=result) as run:
+            objects = list(yaml.safe_load_all(gitops.render_checkout_preparation("configmaps")))
+        run.assert_called_once_with(
+            command, capture_output=True, encoding="utf-8", check=True, timeout=30
+        )
         names = {obj["metadata"]["name"] for obj in objects}
         self.assertEqual(len(objects), 3)
         self.assertEqual(

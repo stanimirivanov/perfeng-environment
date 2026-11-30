@@ -55,6 +55,7 @@ else:
 RELEASE = "control-plane"
 EXECUTION_NAMESPACE = "perf-generators"
 SELECTOR = "app.kubernetes.io/name=perfeng-control-plane,app.kubernetes.io/instance=control-plane"
+KUBECONFIG_MAX_BYTES = 64 * 1024
 
 
 def registry_items(
@@ -212,25 +213,43 @@ def selected_kubeconfig_entry(config: dict[str, Any], key: str, name: str) -> di
     return values[0]
 
 
+def parse_checkout_kubeconfig(raw: str | bytes, message: str) -> dict[str, Any]:
+    try:
+        config = yaml.safe_load(raw)
+    except (
+        yaml.YAMLError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ):
+        # YAML diagnostics and scalar conversion errors can expose credential values.
+        raise ValueError(message) from None
+    if not isinstance(config, dict):
+        raise ValueError(message)
+    return config
+
+
 def checkout_kubectl(kubeconfig: Path, binding: CheckoutBinding) -> list[str]:
     """Use the scoped context only after matching it against the named kind cluster."""
     path = kubeconfig.absolute()
     if path.resolve(strict=True) != path or not path.is_file():
         raise ValueError("Checkout requires a dedicated, regular kubeconfig")
-    try:
-        config = yaml.safe_load(path.read_bytes())
-    except yaml.YAMLError:
-        raise ValueError("Invalid dedicated checkout kubeconfig") from None
+    with path.open("rb") as file:
+        raw = file.read(KUBECONFIG_MAX_BYTES + 1)
+    if len(raw) > KUBECONFIG_MAX_BYTES:
+        raise ValueError(f"Checkout kubeconfig exceeds the {KUBECONFIG_MAX_BYTES}-byte limit")
+    config = parse_checkout_kubeconfig(raw, "Invalid dedicated checkout kubeconfig")
     context = selected_kubeconfig_entry(config, "context", binding.context)
     selected = selected_kubeconfig_entry(config, "cluster", context["cluster"])
     user = selected_kubeconfig_entry(config, "user", context["user"])
     cluster.verify_local_docker()
-    try:
-        kind_config = yaml.safe_load(
-            cluster.run(["kind", "get", "kubeconfig", "--name", binding.cluster_name])
-        )
-    except yaml.YAMLError:
-        raise ValueError("Invalid kubeconfig returned for the named kind cluster") from None
+    kind_config = parse_checkout_kubeconfig(
+        cluster.run(["kind", "get", "kubeconfig", "--name", binding.cluster_name]),
+        "Invalid kubeconfig returned for the named kind cluster",
+    )
     kind_context = selected_kubeconfig_entry(kind_config, "context", binding.context)
     trusted = selected_kubeconfig_entry(kind_config, "cluster", kind_context["cluster"])
     if (
@@ -308,7 +327,12 @@ def verify_checkout_substrate(
 
 
 def verify_checkout_gitops(
-    kube: list[str], expected: dict[str, dict[str, Any]], *, synced: bool
+    kube: list[str],
+    expected: dict[str, dict[str, Any]],
+    *,
+    root_name: str,
+    workload_namespaces: tuple[str, ...],
+    synced: bool,
 ) -> None:
     """Confirm Infrastructure-owned Argo CD and Environment-owned Application identity."""
     argocd = [*kube, "--namespace", "argocd"]
@@ -367,6 +391,16 @@ def verify_checkout_gitops(
         observed.add(name)
     if synced and observed != expected.keys():
         raise ValueError("The checkout GitOps graph is incomplete")
+    if not synced and root_name not in observed:
+        for name in workload_namespaces:
+            try:
+                output = cluster.run(
+                    [*kube, "get", "namespace", name, "--ignore-not-found", "-o", "json"]
+                )
+            except (OSError, ValueError):
+                raise ValueError(f"Cannot verify absence of checkout namespace {name}") from None
+            if output:
+                raise ValueError(f"Checkout namespace {name} already exists without the owned root")
 
 
 def verify_checkout_inputs(kube: list[str], release: DeploymentLock, k8s_root: Path) -> None:
@@ -430,7 +464,13 @@ def verify_checkout(args: argparse.Namespace, root: Path = cluster.ROOT) -> None
     with cluster.command_deadline(360):
         kube = checkout_kubectl(args.kubeconfig, binding)
         verify_checkout_substrate(kube, binding, descriptor["cluster"])
-        verify_checkout_gitops(kube, expected, synced=synced)
+        verify_checkout_gitops(
+            kube,
+            expected,
+            root_name=gitops.CHECKOUT_ROOT,
+            workload_namespaces=gitops.CHECKOUT_NAMESPACES,
+            synced=synced,
+        )
         if synced:
             platform = [*kube, "--namespace", postgres.NAMESPACE]
             verify_checkout_inputs(platform, release, args.k8s_root)

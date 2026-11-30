@@ -3,10 +3,10 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import control_plane_health as health
 from scripts import gitops
@@ -176,6 +176,99 @@ class ControlPlaneHealthTests(unittest.TestCase):
                 "json",
             ]
         )
+
+    def test_checkout_refuses_unbounded_or_malformed_kubeconfig_before_cluster_reads(self) -> None:
+        binding = CheckoutBinding(
+            "perfeng-rehearsal", "67d011ee-f931-427a-a568-27d65231992b", "https://127.0.0.1:48927"
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(health.cluster, "verify_local_docker") as docker,
+            patch.object(health.cluster, "run") as run,
+        ):
+            kubeconfig = Path(directory) / "checkout.kubeconfig"
+            for content, message in (
+                (b"#" * (64 * 1024 + 1), "kubeconfig exceeds the 65536-byte limit"),
+                (b"users: [private-example-token\n", "Invalid dedicated checkout kubeconfig"),
+                (b"users: !!int private-example-token\n", "Invalid dedicated checkout kubeconfig"),
+            ):
+                with self.subTest(message=message):
+                    kubeconfig.write_bytes(content)
+                    with self.assertRaisesRegex(ValueError, message) as raised:
+                        health.checkout_kubectl(kubeconfig, binding)
+                    self.assertNotIn("private-example-token", str(raised.exception))
+                    self.assertIsNone(raised.exception.__cause__)
+        docker.assert_not_called()
+        run.assert_not_called()
+
+    def test_checkout_admits_only_empty_workload_namespaces_or_an_owned_root(self) -> None:
+        root_name = "perfeng-local-checkout-root"
+        root = {
+            "metadata": {
+                "name": root_name,
+                "namespace": "argocd",
+                "labels": {"app.kubernetes.io/managed-by": "perfeng-environment"},
+            },
+            "spec": {"source": {"targetRevision": "1" * 40}},
+        }
+        namespaces = ("perf-generators", "perf-platform", "perf-sut")
+        initial = [
+            json.dumps(
+                {"metadata": {"labels": {"app.kubernetes.io/managed-by": "k8s-infrastructure"}}}
+            ),
+            *[
+                json.dumps(
+                    {
+                        "metadata": {"generation": 1},
+                        "spec": {},
+                        "status": {"observedGeneration": 1, "readyReplicas": 1},
+                    }
+                )
+            ]
+            * 3,
+        ]
+        namespace_reads = [
+            call(["kubectl", "get", "namespace", name, "--ignore-not-found", "-o", "json"])
+            for name in namespaces
+        ]
+        for apps, result, refusal, reads in (
+            ([], ["", "", ""], None, namespace_reads),
+            (
+                [],
+                ["", '{"metadata":{"name":"perf-platform"}}'],
+                "already exists",
+                namespace_reads[:2],
+            ),
+            ([], [ValueError("lookup failed")], "Cannot verify", namespace_reads[:1]),
+            ([root], [], None, []),
+            (
+                [{"metadata": {**root["metadata"], "labels": {}}, "spec": root["spec"]}],
+                [],
+                "unrelated or differently selected",
+                [],
+            ),
+        ):
+            with (
+                self.subTest(apps=apps, refusal=refusal),
+                patch.object(
+                    health.cluster,
+                    "run",
+                    side_effect=[*initial, json.dumps({"items": apps}), *result],
+                ) as run,
+            ):
+                with (
+                    nullcontext()
+                    if refusal is None
+                    else self.assertRaisesRegex(ValueError, refusal)
+                ):
+                    health.verify_checkout_gitops(
+                        ["kubectl"],
+                        {root_name: root},
+                        root_name=root_name,
+                        workload_namespaces=namespaces,
+                        synced=False,
+                    )
+                self.assertEqual(run.call_args_list[5:], reads)
 
     @patch("scripts.control_plane_health.control_plane_runtime.registry_paths")
     def test_live_resources_require_exact_identity_and_readiness(self, paths) -> None:

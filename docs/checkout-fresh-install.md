@@ -72,11 +72,23 @@ for its own targets.
 For the separately authorized disposable rehearsal, run the preview command
 again with `--execute --kubeconfig "$CHECKOUT_KUBECONFIG" --stage substrate`.
 The check uses the context derived from the approved kind name and compares
-the observed UID with the binding. Carry the same explicit kubeconfig and context
-(`CHECKOUT_CONTEXT`) into every mutation. Stop on an unexpected Application or
-resource owner. Infrastructure owns the substrate and Argo CD installation.
+the observed UID with the binding. Set `CHECKOUT_CONTEXT` to
+`kind-<binding.clusterName>` and carry the same explicit kubeconfig and context
+into every mutation. Infrastructure owns the substrate and Argo CD installation.
 
-Environment creates the reviewed root on the verified context.
+Before first root creation, preflight must confirm the absence of
+`perf-platform`, `perf-generators` and `perf-sut`. A lookup failure or any
+existing workload namespace without the exact owned root blocks this procedure,
+including when Argo CD lists zero Applications. Use the retained-state owner
+review and the adopted-release procedures for an existing deployment. If
+preflight finds the exact owned checkout root, continue an approved, staged
+first install from its recorded checkpoint and verify the existing resources.
+Stop on an unexpected Application or resource owner.
+
+Before creating the root, deliver the private
+`argocd/perfeng-github-repository-credentials` Secret out of band so Argo CD
+can read the exact Git sources. Verify its ownership and scope privately.
+Environment then creates the reviewed root on the verified context.
 
 ```bash
 uv run --locked --offline python scripts/gitops.py render-checkout-root --revision "$ENV_REVISION" \
@@ -85,28 +97,33 @@ kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
   --namespace argocd --request-timeout=10s create -f "$CHECKOUT_REVIEW_DIR/root.yaml"
 ```
 
-Confirm the
-root reconciles exactly the selected graph. Review the foundation Applications,
-their pinned revisions, Ready workloads and expected Services. Verify PostgreSQL
-and SeaweedFS StatefulSets and PVCs are owned by this selection. Verify the
-sample SUT is Ready. Keep Control Plane sync manual with pruning disabled.
-
-Deliver the reviewed Secrets out of band and verify ownership, key names, and
-scope privately. Use metadata and the owner's verification record for public
-observations.
+Confirm the root synced the approved revision and created the reviewed
+namespaces and child Applications. Deliver the foundation Secrets
+`perfeng-postgres-auth` and `perfeng-s3-server-auth-v3` out of band before waiting
+for their Applications to become Healthy. Deliver the remaining reviewed
+Secrets in time for their preparation or activation step. Verify ownership,
+key names, and scope privately. Use metadata and the owner's verification
+record for public observations.
 
 | Namespace | Approved input | Purpose |
 |:--|:--|:--|
-| `argocd` | `perfeng-github-repository-credentials` | Read the exact Git sources where required |
 | `perf-platform` | `perfeng-postgres-auth`, `perfeng-control-plane-database` | PostgreSQL administrator and reviewed migration/runtime connections |
 | `perf-platform` | `perfeng-s3-auth`, `perfeng-s3-server-auth-v3`, `perfeng-s3-uploader-auth` | Bootstrap bucket and policy access, server authorization, and restricted artifact access |
 | `perf-platform` | `perfeng-control-plane-registry`, `perfeng-control-plane-runtime`, `perfeng-control-plane-authentication` | API and migrator image access, runtime connection and storage access, and scoped operator principal |
 | `perf-generators` | `perfeng-execution-registry`, `perfeng-s3-uploader-auth` | Pull the checkout execution images and transfer approved evidence |
 
+Before creating any preparation Job, confirm the foundation Applications are
+Synced at their reviewed revisions and Healthy, and verify the expected
+Services and the sample SUT's readiness. Verify Argo CD tracks the PostgreSQL
+and SeaweedFS StatefulSets under the approved Applications. Verify each
+StatefulSet's Pods use the expected PVC, that each claim is Bound, and that
+the bound PV's claim reference matches the claim UID. Record those identities.
+Keep Control Plane sync manual with pruning disabled.
+
 Confirm the database named `perfeng` has no existing `perfeng_control` schema
 through the owner's approved read connection to the verified PostgreSQL Service.
-Confirm the selected foundations are healthy and that the Control Plane
-Deployment and its Pods are absent. An existing schema, ambiguous API read, or
+Confirm the Control Plane Deployment and its Pods are absent. An existing
+schema, ambiguous API read, or
 unexpected preparation Job requires review of retained state before choosing an
 admission path. The existing adopted-release procedures govern an adopted database.
 
@@ -132,7 +149,7 @@ maps require the exact reviewed content, identity, and immutable flag before reu
 | `migration` | `perf-platform`. Confirmed fresh schema, quiescent Control Plane, migration role and selected image access | 180 s | Selected migrator Job completes |
 | `schema-qualification` | `perf-platform`. Migration complete, owner read connection and immutable qualification SQL | 180 s | Read-only migration ledger and ownership checks pass |
 | `runtime-grants` | `perf-platform`. Qualified schema, matching owner role and immutable grant SQL | 180 s | Transaction and privilege checks succeed, including reservation-table access for the shared worker contract |
-| `execution-registry` | `perf-generators`. Owned `perfeng-execution-registry` pull Secret is available | 240 s | k6 and Analysis containers report the selected digests |
+| `execution-registry` | `perf-generators`. Owned `perfeng-execution-registry` pull Secret is available | 240 s | The `perfeng-checkout-execution-registry-v1-` Job's k6 and Analysis containers report the selected digests |
 
 For each step render its Job to a new file in the private review directory, then
 review and create it on the bound context. The bucket command illustrates the
@@ -174,13 +191,17 @@ sha256sum "$CHECKOUT_REVIEW_DIR/policy.reviewed.json"
 timeout 30s aws --profile "$CHECKOUT_POLICY_WRITER" --endpoint-url "$CHECKOUT_STORE_ENDPOINT" \
   --no-cli-pager --cli-connect-timeout 5 --cli-read-timeout 10 s3api get-object \
   --bucket perfeng-artifacts --key policies/checkout-api/1.0.0/performance-policy.json \
-  --range bytes=0-498 "$CHECKOUT_REVIEW_DIR/policy.observed.json"
+  --range bytes=0-498 --query ContentRange --output text \
+  "$CHECKOUT_REVIEW_DIR/policy.observed.json" > "$CHECKOUT_REVIEW_DIR/policy.content-range"
+test "$(cat "$CHECKOUT_REVIEW_DIR/policy.content-range")" = 'bytes 0-497/498' &&
+  cmp "$CHECKOUT_REVIEW_DIR/policy.reviewed.json" "$CHECKOUT_REVIEW_DIR/policy.observed.json"
 ```
 
-Reuse a successful object read only when `cmp` confirms byte equality with the
-reviewed file. Stop on a length or digest mismatch, access denial, or ambiguous
-result. Only a definite `NoSuchKey` and owner authorization permit conditional
-creation using the reviewed source file.
+Reuse a successful object read only when its range response proves the total
+object size is exactly 498 bytes and `cmp` confirms byte equality with the
+reviewed file. Stop on missing or unexpected range metadata, a length or digest
+mismatch, access denial, or an ambiguous result. Only a definite `NoSuchKey`
+and owner authorization permit conditional creation using the reviewed source file.
 
 ```bash
 timeout 30s aws --profile "$CHECKOUT_POLICY_WRITER" --endpoint-url "$CHECKOUT_STORE_ENDPOINT" \
@@ -192,10 +213,10 @@ timeout 30s aws --profile "$CHECKOUT_POLICY_WRITER" --endpoint-url "$CHECKOUT_ST
 ```
 
 With the restricted runtime-reader profile, read the same bounded range into a
-fresh private file and use `cmp` and `sha256sum` to verify exact bytes and
-digest. Record the versioned key, digest and verified result. An uncertain write
-or a precondition conflict requires an exact owner read and review before any
-further publication attempt.
+fresh private file. Require the same exact `ContentRange` and use `cmp` and
+`sha256sum` to verify the bytes and digest. Record the versioned key, digest
+and verified result. An uncertain write or a precondition conflict requires an
+exact owner read and review before any further publication attempt.
 
 ## Manually activate Control Plane
 
@@ -211,6 +232,9 @@ Record sanitized readiness and the exact Environment revision and Deployment Loc
 digest. The [Control Plane rehearsal] owns the disposable checkout Run,
 exact report verification, and benchmark dispatch refusal. Retained activation
 uses the separate owner review and the existing #407 and #408 operator passes.
+Draft [Environment PR #409] remains an unmerged follow-up. Its operator will
+reuse the checkout binding and the preview and health route described here.
 
 [Environment selection record]: retained-checkout-selection.md
 [Control Plane rehearsal]: https://github.com/stanimirivanov/perfeng-control-plane/issues/379
+[Environment PR #409]: https://github.com/stanimirivanov/perfeng-environment/pull/409
