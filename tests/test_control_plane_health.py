@@ -1,11 +1,16 @@
+import hashlib
+import io
 import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 from scripts import control_plane_health as health
-from scripts.control_plane_release import DeploymentLock
+from scripts import gitops
+from scripts.control_plane_release import CHECKOUT_LOCK, CheckoutBinding, DeploymentLock
 
 RELEASE = DeploymentLock(
     "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:" + "1" * 64,
@@ -99,6 +104,79 @@ def live_resources() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
 
 
 class ControlPlaneHealthTests(unittest.TestCase):
+    def test_checkout_preview_checks_binding_without_using_cluster(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        revision = "1" * 40
+        fingerprint = "2" * 64
+        binding = {
+            "schemaVersion": 1,
+            "environmentRevision": revision,
+            "deploymentLockSha256": hashlib.sha256((root / CHECKOUT_LOCK).read_bytes()).hexdigest(),
+            "profileFingerprint": fingerprint,
+            "clusterName": "perfeng-rehearsal",
+            "clusterUID": "67d011ee-f931-427a-a568-27d65231992b",
+            "apiServer": "https://127.0.0.1:48927",
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                gitops, "revision_reader", return_value=lambda path: (root / path).read_bytes()
+            ),
+            patch.object(
+                health, "validate_release", return_value=gitops.load_lock(root / CHECKOUT_LOCK)
+            ),
+            patch.object(health, "checkout_profile", return_value=({}, fingerprint)),
+            patch.object(health.cluster, "run") as run,
+            redirect_stdout(io.StringIO()),
+        ):
+            path = Path(directory) / "binding.json"
+            with patch(
+                "sys.argv",
+                [
+                    "control_plane_health.py",
+                    "--revision",
+                    revision,
+                    "--checkout-binding",
+                    str(path),
+                ],
+            ):
+                path.write_text(json.dumps(binding))
+                self.assertEqual(health.main(), 0)
+                for field, value in {
+                    "environmentRevision": "3" * 40,
+                    "deploymentLockSha256": "3" * 64,
+                    "profileFingerprint": "3" * 64,
+                }.items():
+                    with self.subTest(field=field):
+                        path.write_text(json.dumps({**binding, field: value}))
+                        self.assertEqual(health.main(), 1)
+        run.assert_not_called()
+
+    def test_checkout_refuses_a_recreated_cluster_before_observing_other_resources(self) -> None:
+        binding = CheckoutBinding(
+            "perfeng-rehearsal", "67d011ee-f931-427a-a568-27d65231992b", "https://127.0.0.1:48927"
+        )
+        with patch(
+            "scripts.control_plane_health.cluster.run",
+            return_value=json.dumps({"metadata": {"name": "kube-system", "uid": "recreated"}}),
+        ) as run:
+            with self.assertRaisesRegex(ValueError, "UID"):
+                health.verify_checkout_substrate(
+                    ["kubectl", "--context", binding.context], binding, {}
+                )
+        run.assert_called_once_with(
+            [
+                "kubectl",
+                "--context",
+                "kind-perfeng-rehearsal",
+                "get",
+                "namespace",
+                "kube-system",
+                "-o",
+                "json",
+            ]
+        )
+
     @patch("scripts.control_plane_health.control_plane_runtime.registry_paths")
     def test_live_resources_require_exact_identity_and_readiness(self, paths) -> None:
         paths.return_value = ["jobs/analysis.yaml", "registry.json"]

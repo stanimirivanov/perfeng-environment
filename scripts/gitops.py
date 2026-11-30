@@ -26,10 +26,14 @@ if __package__:
     )
     from .control_plane_registry import valid_token
     from .control_plane_release import (
+        CHECKOUT_LOCK,
         CONTROL_PLANE_HTTP_PORT,
         DEPLOYMENT_REPOSITORY,
+        REVISION,
         DeploymentLock,
         load_lock,
+        revision_reader,
+        string,
     )
 else:
     import benchmark_authority
@@ -43,10 +47,14 @@ else:
     import resource_metrics_release
     from control_plane_registry import valid_token
     from control_plane_release import (
+        CHECKOUT_LOCK,
         CONTROL_PLANE_HTTP_PORT,
         DEPLOYMENT_REPOSITORY,
+        REVISION,
         DeploymentLock,
         load_lock,
+        revision_reader,
+        string,
     )
 
 NAMESPACE = "argocd"
@@ -73,6 +81,34 @@ CONTROL_PLANE_REGISTRY_ITEMS = [
     {"key": "policies--pod-startup.json", "path": "policies/pod-startup.json"},
     {"key": "registry.json", "path": "registry.json"},
 ]
+CHECKOUT_DIRECTORY = "gitops/environments/local-checkout"
+CHECKOUT_PROJECT = "perfeng-local-checkout"
+CHECKOUT_ROOT = f"{CHECKOUT_PROJECT}-root"
+CHECKOUT_FOUNDATION_REVISION = "8a61a8e02733dc90214bc94eca9de36f7862a3ae"
+CHECKOUT_FOUNDATION = {
+    "postgres": "perf-platform",
+    "seaweedfs": "perf-platform",
+    "sample-sut": "perf-sut",
+}
+CHECKOUT_NAMESPACES = ("perf-generators", "perf-platform", "perf-sut")
+CHECKOUT_RESOURCES = (
+    "namespaces.yaml",
+    "project.yaml",
+    *(f"{name}-application.yaml" for name in (*CHECKOUT_FOUNDATION, "control-plane")),
+)
+CHECKOUT_REGISTRY_PATHS = (
+    "jobs/analysis.yaml",
+    "jobs/checkout.json",
+    "jobs/reporting.yaml",
+    "policies/checkout-smoke.json",
+    "registry.json",
+)
+CHECKOUT_RESOURCE_TYPES = {
+    "": ("ConfigMap", "Service", "ServiceAccount"),
+    "apps": ("Deployment", "StatefulSet"),
+    "rbac.authorization.k8s.io": ("Role", "RoleBinding"),
+}
+CLUSTER_SERVER = "https://kubernetes.default.svc"
 
 
 def kubectl(root: Path, *, namespace: str = NAMESPACE) -> list[str]:
@@ -98,25 +134,32 @@ def load_yaml(path: Path) -> dict[str, Any]:
 
 
 def validate_control_plane_application(
-    application: dict[str, Any], release: DeploymentLock
+    application: dict[str, Any], release: DeploymentLock, *, checkout: bool = False
 ) -> None:
     """Require the control-plane child to match the reviewed deployment lock."""
+    project = CHECKOUT_PROJECT if checkout else "perfeng-local"
+    environment = "local-checkout" if checkout else "local"
+    items = (
+        [{"key": path.replace("/", "--"), "path": path} for path in CHECKOUT_REGISTRY_PATHS]
+        if checkout
+        else CONTROL_PLANE_REGISTRY_ITEMS
+    )
     metadata = application.get("metadata", {})
     spec = application.get("spec", {})
     if (
         application.get("apiVersion") != "argoproj.io/v1alpha1"
         or application.get("kind") != "Application"
         or set(metadata) != {"name", "namespace", "labels"}
-        or metadata.get("name") != CONTROL_PLANE_APPLICATION
+        or metadata.get("name") != f"{project}-control-plane"
         or metadata.get("namespace") != NAMESPACE
         or metadata.get("labels")
         != {
             "app.kubernetes.io/managed-by": OWNER,
-            "perfeng.io/environment": "local",
+            "perfeng.io/environment": environment,
             "perfeng.io/workload": "control-plane",
         }
         or set(spec) != {"project", "sources", "destination", "syncPolicy"}
-        or spec.get("project") != "perfeng-local"
+        or spec.get("project") != project
         or spec.get("sources")
         != [
             {
@@ -134,7 +177,7 @@ def validate_control_plane_application(
                         "runtimeSecret": "perfeng-control-plane-runtime",
                         "authenticationSecret": "perfeng-control-plane-authentication",
                         "registryConfigMap": release.registry_config_map,
-                        "registryItems": CONTROL_PLANE_REGISTRY_ITEMS,
+                        "registryItems": items,
                     },
                 },
             },
@@ -368,6 +411,130 @@ def validate_configuration(root: Path = cluster.ROOT) -> None:
     benchmark_authority.validate_configuration(root)
 
 
+def checkout_labels(workload: str | None = None) -> dict[str, str]:
+    labels = {"app.kubernetes.io/managed-by": OWNER, "perfeng.io/environment": "local-checkout"}
+    return labels if workload is None else {**labels, "perfeng.io/workload": workload}
+
+
+def checkout_destination(namespace: str) -> dict[str, str]:
+    return {"server": CLUSTER_SERVER, "namespace": namespace}
+
+
+def checkout_sync_policy(*, self_heal: bool) -> dict[str, Any]:
+    return {
+        "automated": {"enabled": True, "prune": False, "selfHeal": self_heal},
+        "syncOptions": ["CreateNamespace=false"],
+    }
+
+
+def validate_checkout_configuration(root: Path) -> dict[str, dict[str, Any]]:
+    """Validate the checkout-only graph and exact workload ownership offline."""
+    directory = root / CHECKOUT_DIRECTORY
+    kustomization = load_yaml(directory / "kustomization.yaml")
+    if kustomization != {
+        "apiVersion": "kustomize.config.k8s.io/v1beta1",
+        "kind": "Kustomization",
+        "resources": list(CHECKOUT_RESOURCES),
+    }:
+        raise ValueError("Invalid checkout Kustomize graph")
+
+    sync_wave = {"argocd.argoproj.io/sync-wave": "-1"}
+    namespaces = list(yaml.safe_load_all((directory / "namespaces.yaml").read_bytes()))
+    if sorted(namespaces, key=lambda value: value["metadata"]["name"]) != [
+        {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": name, "labels": checkout_labels(), "annotations": sync_wave},
+        }
+        for name in CHECKOUT_NAMESPACES
+    ]:
+        raise ValueError("Invalid checkout namespaces")
+
+    project = load_yaml(directory / "project.yaml")
+    if project != {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "AppProject",
+        "metadata": {
+            "name": CHECKOUT_PROJECT,
+            "namespace": NAMESPACE,
+            "annotations": sync_wave,
+            "labels": checkout_labels(),
+        },
+        "spec": {
+            "description": "Local Linux checkout-only workloads",
+            "sourceRepos": [REPOSITORY_URL, DEPLOYMENT_REPOSITORY],
+            "destinations": [checkout_destination(name) for name in CHECKOUT_NAMESPACES],
+            "namespaceResourceWhitelist": [
+                {"group": group, "kind": kind}
+                for group, kinds in CHECKOUT_RESOURCE_TYPES.items()
+                for kind in kinds
+            ],
+        },
+    }:
+        raise ValueError("Invalid checkout AppProject scope")
+
+    children = {}
+    for workload, namespace in CHECKOUT_FOUNDATION.items():
+        application = load_yaml(directory / f"{workload}-application.yaml")
+        if application != {
+            "apiVersion": "argoproj.io/v1alpha1",
+            "kind": "Application",
+            "metadata": {
+                "name": f"{CHECKOUT_PROJECT}-{workload}",
+                "namespace": NAMESPACE,
+                "labels": checkout_labels(workload),
+            },
+            "spec": {
+                "project": CHECKOUT_PROJECT,
+                "source": {
+                    "repoURL": REPOSITORY_URL,
+                    "targetRevision": CHECKOUT_FOUNDATION_REVISION,
+                    "path": f"charts/{workload}",
+                    "helm": {"releaseName": workload},
+                },
+                "destination": checkout_destination(namespace),
+                "syncPolicy": checkout_sync_policy(self_heal=True),
+            },
+        }:
+            raise ValueError(f"Invalid checkout {workload} Application")
+        children[workload] = application
+
+    control_plane = load_yaml(directory / "control-plane-application.yaml")
+    validate_control_plane_application(
+        control_plane, load_lock(root / CHECKOUT_LOCK), checkout=True
+    )
+    children["control-plane"] = control_plane
+    return children
+
+
+def checkout_root_application(root: Path, revision: str) -> dict[str, Any]:
+    """Render a root tied to the approved commit containing the reviewed checkout graph."""
+    revision = string(revision, REVISION, "checkout Environment revision")
+    validate_checkout_configuration(root)
+    read = revision_reader(root, REPOSITORY_URL, revision)
+    for path in (
+        CHECKOUT_LOCK,
+        *(f"{CHECKOUT_DIRECTORY}/{name}" for name in ("kustomization.yaml", *CHECKOUT_RESOURCES)),
+    ):
+        if read(path) != (root / path).read_bytes():
+            raise ValueError("Checkout graph or lock differs from the reviewed Environment commit")
+    return {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "Application",
+        "metadata": {"name": CHECKOUT_ROOT, "namespace": NAMESPACE, "labels": checkout_labels()},
+        "spec": {
+            "project": "default",
+            "source": {
+                "repoURL": REPOSITORY_URL,
+                "targetRevision": revision,
+                "path": CHECKOUT_DIRECTORY,
+            },
+            "destination": checkout_destination(NAMESPACE),
+            "syncPolicy": checkout_sync_policy(self_heal=False),
+        },
+    }
+
+
 def credential_document(token: str) -> dict[str, Any]:
     """Build immutable private-repository credentials for the GitHub owner prefix."""
     if not valid_token(token):
@@ -517,12 +684,25 @@ def execute(action: str, root: Path = cluster.ROOT) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=ACTIONS)
+    parser.add_argument("action", choices=(*ACTIONS, "render-checkout-root"))
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--revision")
     args = parser.parse_args()
     try:
-        if args.action == "validate":
+        if args.action == "render-checkout-root":
+            if args.execute or not args.revision:
+                raise ValueError("Checkout root render requires --revision and is offline")
+            print(
+                yaml.safe_dump(
+                    checkout_root_application(cluster.ROOT, args.revision), sort_keys=False
+                ),
+                end="",
+            )
+        elif args.revision:
+            raise ValueError("--revision applies only to the checkout root render")
+        elif args.action == "validate":
             validate_configuration()
+            validate_checkout_configuration(cluster.ROOT)
             print("Validated local GitOps Applications and composition.")
         elif args.execute:
             execute(args.action)

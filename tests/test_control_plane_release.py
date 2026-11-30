@@ -16,11 +16,29 @@ from scripts.control_plane_release import (
     DEPLOYMENT_REPOSITORY,
     load_lock,
     revision_reader,
+    validate_checkout_binding,
     validate_deployment_source,
 )
 
 
 class ControlPlaneReleaseTests(unittest.TestCase):
+    def test_checkout_binding_refuses_changed_lock_profile_or_revision(self) -> None:
+        value = {
+            "schemaVersion": 1,
+            "environmentRevision": "1" * 40,
+            "deploymentLockSha256": "2" * 64,
+            "profileFingerprint": "3" * 64,
+            "clusterName": "perfeng-rehearsal",
+            "clusterUID": "67d011ee-f931-427a-a568-27d65231992b",
+            "apiServer": "https://127.0.0.1:48927",
+        }
+        expected = ("1" * 40, "2" * 64, "3" * 64)
+        result = validate_checkout_binding(value, *expected)
+        self.assertEqual(result.context, "kind-perfeng-rehearsal")
+        for field in ("environmentRevision", "deploymentLockSha256", "profileFingerprint"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "binding"):
+                validate_checkout_binding({**value, field: "9" * len(str(value[field]))}, *expected)
+
     def test_registry_mode_requires_an_exact_explicit_version_set(self) -> None:
         bundle = self.value["deployment"]["runtimeBundle"]
         bundle["contractsVersion"] = "registry"
