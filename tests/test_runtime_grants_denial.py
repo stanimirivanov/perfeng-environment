@@ -259,7 +259,8 @@ step() { echo "$1" >> trace; [[ $CASE != "$1" ]]; }
 start_stage() { :; }; complete_stage() { step complete; }
 grant_snapshot() { step "snapshot-$1"; }
 grant_sources() { step sources; }
-a() { echo '{}'; }; k() { echo '{}'; }; jq() { echo native-id; }
+a() { echo '{}'; }; k() { echo '{}'; }
+jq() { cat >/dev/null; echo native-id; }
 uv() { step "verify-${6}"; }
 runtime_grant_access() { step final-rights; }
 runtime_grant_contention_retention() { step contention-retained; }
@@ -291,6 +292,7 @@ timeout() { return "$WAIT_CODE"; }
                     [str(BASH), str(script)],
                     cwd=case,
                     env={**os.environ, "CASE": name, "WAIT_CODE": str(code), "BASH_ENV": ""},
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=15,

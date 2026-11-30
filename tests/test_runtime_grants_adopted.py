@@ -540,7 +540,9 @@ step() { echo "$1" >> trace; [[ $FAIL != "$1" ]]; }
 start_stage() { :; }; complete_stage() { step complete; }
 adopted_grant_snapshot() { step "snapshot-$1"; }
 grant_snapshot() { step wrong-bootstrap; return 1; }
-a() { echo "a $*" >> trace; echo '{}'; }; k() { echo '{}'; }; jq() { echo native-id; }
+a() { echo "a $*" >> trace; echo '{}'; }; k() { echo '{}'; }
+# Drain input like jq so a producer cannot hit SIGPIPE under pipefail.
+jq() { cat >/dev/null; echo native-id; }
 uv() { step "${5##*/}-$6"; }; timeout() { step wait || return 1; return "${WAIT_EXIT:-0}"; }
 preparation_inventory() { step inventory; }
 grant_sources() { :; }; runtime_grant_access() { :; }
@@ -600,6 +602,7 @@ adopted_grant_retention() { step probe-retained; }
                         "BASH_ENV": "",
                         "WAIT_EXIT": "1" if label.startswith("null-") else "0",
                     },
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=15,
