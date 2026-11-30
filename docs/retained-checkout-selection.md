@@ -4,7 +4,7 @@ Status: Offline review record for [Environment #434]. Owner approval and the dep
 
 ## TL;DR
 
-- A prior read-only check matched the retained kind substrate to the owner's private UID record. Three nodes and all seven Argo CD workloads were Ready. Argo CD listed zero Applications.
+- A prior read-only check matched the retained kind substrate to the owner's private cluster UID record. Three nodes and all seven Argo CD workloads were Ready. Argo CD listed zero Applications.
 - The current locks are reference inputs. The mixed runtime package binds benchmark execution to the old cluster, and the draft operator preview uses that same binding to identify the deployment.
 - A checkout-only package and a separately reviewed deployment identity must pass the actual consumers before the owner authorizes activation. [Packaging #73]
 - Keep the substrate and Argo CD installation with Infrastructure, the Application selection with Environment, and the same deployed identity and private evidence available through [Environment #408].
@@ -14,34 +14,39 @@ Status: Offline review record for [Environment #434]. Owner approval and the dep
 On 2026-11-30, read-only Kubernetes GETs on the dedicated context returned a
 `kube-system` UID matching the owner's private substrate record, three Ready
 nodes, seven Argo CD Deployment/StatefulSet workloads with their requested
-replicas Ready, and zero Argo CD Applications. This establishes the observed
-substrate and installation baseline. A fresh owner check must match it before
-reviewing a first-pass selection. The Environment owner must settle the private
-inventory question in #434 and explicitly approve any new first-pass deployment
-binding. A new binding starts its own first pass. [Environment #434]
+replicas Ready, and zero Argo CD Applications. A fresh bounded, read-only owner
+check must confirm this substrate, installation and Application inventory
+before reviewing the first-pass selection. The private inventory decision in
+#434 remains with the Environment owner, who must explicitly approve any new
+first-pass deployment binding. A new binding starts its own first pass.
+[Environment #434]
 
 The compatibility blocker is in `perfeng-k8s` bundle
 `local-kind-integration/1.0.1`. Its `pod-startup-k8s` registry entry and benchmark
 environment descriptor bind the old `kube-system` UID. A separate comparison of
 the registry entry with the private substrate record confirmed the UIDs differ.
 Draft PR #409 derives the reviewed deployment UID from the registry's benchmark
-entries and requires exactly one distinct UID even for checkout preview. It reads the current
-control-plane and infrastructure locks and uses the old profile's fixed
-kubeconfig/context and GitOps validation. The reference root and several
-Environment-sourced children track `main`. Substituting the observed substrate
-UID in the draft command will fail selection, and updating the old descriptor
-would alter previously qualified immutable bytes. [Environment draft PR #409]
+entries and requires exactly one distinct UID even for checkout preview. It
+reads the current control-plane and infrastructure locks and uses the old
+profile's fixed kubeconfig/context and GitOps validation.
+`checkout_policies.py` selects both `checkout-api` and `pod-startup-k8s`.
+The reference root and several Environment-sourced children track `main`.
+Substituting the observed substrate UID in the draft command will fail
+selection, and updating the old descriptor would alter previously qualified
+immutable bytes. The draft's live `check --execute` expects a retained Control
+Plane child Application and fails against the observed empty Argo CD inventory.
+[Environment draft PR #409]
 [Packaging #73]
 
-The pinned Control Plane source makes the benchmark registry entry optional by
-design. Registry and reconciliation wiring use `HasBenchmarks()` to gate the
-reservation-aware path. This supports pursuing checkout-only composition. Its
-actual package, GitOps render, API admission and dispatch behavior still need
-qualification under #73. Require a successful checkout with the selected
-inputs and an authenticated `pod-startup-k8s` request refused by the actual
-selected Control Plane. Confirm that refusal creates no benchmark Run,
-reservation, workload Job, or benchmark authority. Keep benchmark promotion
-behind separate qualification and review. [Pinned Control Plane reconciliation]
+The pinned Control Plane registry permits a checkout-only configuration.
+`HasBenchmarks()` determines whether reconciliation requires a benchmark-capable
+store and a benchmark controller. The actual package, GitOps render, API
+admission and dispatch behavior still need qualification under #73. Require a
+successful checkout with the selected inputs and an authenticated
+`pod-startup-k8s` request refused by the actual selected Control Plane. Confirm
+that refusal creates no benchmark Run, reservation, workload Job, or benchmark
+authority. Keep benchmark promotion behind separate qualification and review.
+[Pinned Control Plane registry] [Pinned Control Plane reconciliation]
 [Packaging #73]
 
 ## Immutable reference inputs
@@ -81,12 +86,12 @@ target, benchmark authority and benchmark package are outside the checkout path.
 
 1. **Substrate and Argo CD.** Infrastructure owns the kind profile, dedicated
    cluster identity and Argo CD installation. The Infrastructure and Environment
-   owners verify the selected host, Docker identity, capacity and backup
-   coverage privately. Use bounded owner `GET`s through the dedicated kubeconfig
-   and explicit context for the `kube-system` UID, API readiness, node Ready
-   conditions, Argo CD workload readiness and Application inventory. Compare
-   the UID privately before any mutation. Use the API read directly for host
-   identity and readiness.
+   owners verify the selected host, capacity and backup coverage privately.
+   Verify the local Docker endpoint and named kind cluster before mutation.
+   Independently use bounded owner `GET`s through the dedicated kubeconfig and
+   explicit context to verify the cluster's `kube-system` UID, API readiness,
+   node Ready conditions, Argo CD workload readiness and Application inventory.
+   Compare the cluster UID with the owner's private record before any mutation.
 2. **GitOps root and children.** Environment owns the review and release of the
    AppProjects, namespace declarations and Application graph. Pin the root
    and every selected child source to full reviewed Git commits, including all
@@ -95,7 +100,9 @@ target, benchmark authority and benchmark package are outside the checkout path.
    disabled. Argo CD is the workload reconciler. Keep unrelated workloads and
    benchmark authority out of the checkout graph. The existing local renderer
    and `gitops.py validate` check the reference graph and its `main` assumptions.
-   Review candidate-aware validation alongside the new selection.
+   The validator requires the benchmark authority AppProject and Application
+   and the mixed registry mounts. Review candidate-aware validation alongside
+   the new selection.
 3. **Sample SUT.** Reconcile the selected deterministic sample and verify the
    pinned image, Ready workload, Service and expected checkout response before
    test traffic is enabled.
@@ -109,6 +116,8 @@ target, benchmark authority and benchmark package are outside the checkout path.
 5. **Control Plane, k6 and Analysis.** Verify execution digest pull/read access
    and the reviewed immutable, checkout-only runtime bytes. Manually sync the
    pinned Control Plane and verify native Deployment/Service and API readiness.
+   Run the adapted operator's live `check --execute` after the approved Control
+   Plane child Application exists and is Ready.
    Confirm the package's actual-consumer qualification covers k6 collection,
    Analysis normalization and reporting, and benchmark dispatch refusal. The
    real Run and report decision on this target are tracked by [Environment #407].
@@ -151,13 +160,17 @@ identity match and confirmation of the intended outcome. [External state]
 Keep orchestration in its existing owner paths with zero duplicate scripts.
 Use an additional smoke Job only when it replaces an identified finite
 operational step and provides the required evidence. Use the direct owner API
-read for host UID verification, and preserve the product Run as the acceptance
-boundary for the operator passes.
+read for cluster UID verification and preserve the product Run as the
+acceptance boundary for the operator passes.
 
 ## Offline verification of the reference
 
-Run from the comparison revision with the named tools and reviewed sibling Git
-objects already local. The commands inspect local content and render manifests.
+Run from the comparison revision with the locked Python environment, `kubectl`,
+and reviewed sibling Git objects already local. For `make release-selection-check`,
+have the pinned Helm v4.1.4 binary on `PATH` before running offline. The
+[harness guide](development/harness.md#verification-tiers) describes the
+verification tiers and sibling-repository prerequisites. The commands inspect
+local content and render manifests.
 
 ```sh
 git rev-parse HEAD
@@ -201,9 +214,11 @@ The Environment owner must review and record the exact Environment revision,
 raw Deployment Lock SHA-256, immutable root and children, matching owner-approved
 profile and fresh `kube-system` binding, and the approved readiness and recovery
 plan. Adapt the draft operator path to verify that selection independently of a
-benchmark descriptor, including checkout-only policy verification, and prove its
-offline preview before using its bounded live identity/readiness check. Review
-any deployment execution separately on this exact target. [Environment #434]
+benchmark descriptor and verify the checkout policy without requiring a
+benchmark policy. Prove the offline preview before activation. Use the
+pre-activation owner checks for the substrate and run the adapted operator's
+bounded live check after the approved Control Plane child is synced and Ready.
+Review any deployment execution separately on this exact target. [Environment #434]
 [Environment draft PR #409]
 
 Keep the following in the approved private handoff with accountability through
@@ -211,7 +226,7 @@ the return visit.
 
 | Owner | Handoff evidence |
 |:--|:--|
-| Environment owner and named backup, with Infrastructure custodian | Host and operational capacity, endpoints, target/context access, independently matched UID and immutable selection, operational window, backup/recovery and who can release the deployment after both passes |
+| Environment owner and named backup, with Infrastructure custodian | Host and operational capacity, endpoints, target/context access, independently matched cluster UID and immutable selection, operational window, backup/recovery and who can release the deployment after both passes |
 | API credential owner | Same scoped operator principal for both passes, credential issuer, private delivery, renewal route and access validation |
 | Storage owner and named backup | Approved scoped report-object read or brokered original bytes, identity of the fulfiller, and validated delivery through the return visit |
 | Operator and Environment owner | Durable private single-writer checkpoint, custodian and backup, access proof, retention review date, and preservation of both Runs and the original report digest through #408 |
@@ -233,6 +248,7 @@ only sanitized outcomes in Git and issue evidence. [Environment #434]
 [Environment #408]: https://github.com/stanimirivanov/perfeng-environment/issues/408
 [Environment draft PR #409]: https://github.com/stanimirivanov/perfeng-environment/pull/409
 [Packaging #73]: https://github.com/stanimirivanov/perfeng-k8s/issues/73
+[Pinned Control Plane registry]: https://github.com/stanimirivanov/perfeng-control-plane/blob/2a74a20f69773fd9d43072e41668087612cdbf9e/internal/registry/benchmark.go
 [Pinned Control Plane reconciliation]: https://github.com/stanimirivanov/perfeng-control-plane/blob/2a74a20f69773fd9d43072e41668087612cdbf9e/internal/app/reconciliation.go
 [FleetIQ PR #157]: https://github.com/stanimirivanov/fleetiq-deploy/pull/157
 [FleetIQ native Job template]: https://github.com/stanimirivanov/fleetiq-deploy/blob/b8a2a8944f9e8dfce6c6c6e4ae1fde4287860f12/charts/fleetiq-oci-qualification-draft/templates/_fixture.tpl
