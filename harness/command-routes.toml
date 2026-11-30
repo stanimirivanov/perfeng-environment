@@ -364,8 +364,8 @@ definition = "sha256:0b940400b25edaa610309ab357b3234bbf0517ed7ff1c010e5da28ed157
 [[routes]]
 id = "script:scripts/control_plane_health.py"
 owner = "Control-plane operations"
-purpose = "Verify the GitOps-managed local control-plane workload."
-definition = "sha256:cee61b945bcec8c90a8809af0bb99cdb37c43a5a45828ab706b4d7b499684921"
+purpose = "Verify the local control-plane workload and check the reviewed checkout selection and binding."
+definition = "sha256:a8274565d5dd262154e5e2a36bc87567b5b18c48387790f508b25c8e7187ac39"
 
 [[routes]]
 id = "script:scripts/control_plane_maintenance.py"
@@ -389,7 +389,7 @@ definition = "sha256:9a51a30028a2301a9fee18044da8cdcd95768fd1422358a3c6f4a3eb82d
 id = "script:scripts/control_plane_release.py"
 owner = "Control-plane operations"
 purpose = "Validate the immutable local control-plane deployment selection."
-definition = "sha256:5c06ef7f336423494d678f26a59ec568434732d203b1940691def44b8941ae22"
+definition = "sha256:52facbbe98242aea47574540f175ffcbdd4b7257bff7b3bfdc440bb7e6baf4f2"
 
 [[routes]]
 id = "script:scripts/control_plane_runtime.py"
@@ -412,8 +412,8 @@ definition = "sha256:bade719f6d0b86109ad5bbd7ec1889f15c7927bae5a1eea1ccb92c710f1
 [[routes]]
 id = "script:scripts/gitops.py"
 owner = "Control-plane operations"
-purpose = "Validate, bootstrap and inspect the local Argo CD GitOps control plane."
-definition = "sha256:63e192b9cec8de332fbd25b59918e5423c343eee732405f84fd4897d169917fa"
+purpose = "Validate, bootstrap and inspect local GitOps and render reviewed checkout inputs offline."
+definition = "sha256:60393bf1780f7aca66e4e8a9f9d4aff3992920e844fdc0430e77cc4846eaed18"
 
 [[routes]]
 id = "script:scripts/infrastructure_release.py"

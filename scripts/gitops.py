@@ -6,6 +6,7 @@ import argparse
 import base64
 import json
 import os
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
@@ -682,15 +683,97 @@ def execute(action: str, root: Path = cluster.ROOT) -> None:
     print(f"Local Argo CD GitOps action completed: {action}", flush=True)
 
 
+CHECKOUT_PREPARATION_JOBS = {
+    "bucket": "prepare-bucket.yaml",
+    "database-roles": "prepare-database-roles.yaml",
+    "migration": "schema-migration-job-v1.yaml",
+    "schema-qualification": "schema-qualification-job-v1.yaml",
+    "runtime-grants": "runtime-grants-job-v1.yaml",
+    "execution-registry": "prepare-execution-registry.yaml",
+}
+CHECKOUT_PREPARATION_CONFIGMAPS = {
+    "perfeng-external-state-scripts-v1",
+    "perfeng-schema-qualification-sql-v1",
+    "perfeng-runtime-grants-sql-v1",
+}
+
+
+def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
+    """Render one reviewed native Job or its existing immutable input maps."""
+    directory = root / "gitops/release-workflows"
+    if step == "configmaps":
+        try:
+            rendered = subprocess.run(
+                ["kubectl", "kustomize", str(directory)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            raise ValueError("Could not render reviewed preparation inputs") from error
+        objects = [
+            item
+            for item in yaml.safe_load_all(rendered.stdout)
+            if item.get("kind") == "ConfigMap"
+            and item["metadata"]["name"] in CHECKOUT_PREPARATION_CONFIGMAPS
+        ]
+        if (
+            len(objects) != len(CHECKOUT_PREPARATION_CONFIGMAPS)
+            or {item["metadata"]["name"] for item in objects} != CHECKOUT_PREPARATION_CONFIGMAPS
+            or any(
+                item.get("immutable") is not True
+                or item["metadata"]["namespace"] != "perf-platform"
+                for item in objects
+            )
+        ):
+            raise ValueError("Checkout preparation input maps differ from the reviewed selection")
+        return yaml.safe_dump_all(objects, sort_keys=False)
+
+    [template] = load_yaml(directory / CHECKOUT_PREPARATION_JOBS[step])["spec"]["templates"]
+    resource = template["resource"]
+    job = yaml.safe_load(resource["manifest"])
+    namespace = "perf-generators" if step == "execution-registry" else "perf-platform"
+    if (
+        resource.get("action") != "create"
+        or job.get("apiVersion") != "batch/v1"
+        or job.get("kind") != "Job"
+        or job["metadata"]["namespace"] != namespace
+        or "{{" in yaml.safe_dump(job["spec"])
+    ):
+        raise ValueError("Checkout preparation requires a literal native Job spec")
+    pod = job["spec"]["template"]["spec"]
+    if step == "execution-registry":
+        # Select the two reviewed checkout images from the shared registry check.
+        pod["containers"] = [
+            item for item in pod["containers"] if item["name"] in {"k6", "analysis"}
+        ]
+        if [item["name"] for item in pod["containers"]] != ["k6", "analysis"]:
+            raise ValueError("Checkout registry check requires the selected k6 and Analysis images")
+    # The operator records the actual Job and Pod UIDs after each create.
+    job["metadata"] = {
+        "generateName": f"perfeng-checkout-{step}-",
+        "namespace": namespace,
+        "labels": {
+            "app.kubernetes.io/managed-by": OWNER,
+            "perfeng.io/purpose": "checkout-first-install",
+        },
+    }
+    return yaml.safe_dump(job, sort_keys=False)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=(*ACTIONS, "render-checkout-root"))
+    parser.add_argument(
+        "action", choices=(*ACTIONS, "render-checkout-root", "render-checkout-preparation")
+    )
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--revision")
+    parser.add_argument("--step", choices=("configmaps", *CHECKOUT_PREPARATION_JOBS))
     args = parser.parse_args()
     try:
         if args.action == "render-checkout-root":
-            if args.execute or not args.revision:
+            if args.execute or not args.revision or args.step:
                 raise ValueError("Checkout root render requires --revision and is offline")
             print(
                 yaml.safe_dump(
@@ -698,8 +781,12 @@ def main() -> int:
                 ),
                 end="",
             )
-        elif args.revision:
-            raise ValueError("--revision applies only to the checkout root render")
+        elif args.action == "render-checkout-preparation":
+            if args.execute or not args.step or args.revision:
+                raise ValueError("Specify --step for offline preparation rendering")
+            print(render_checkout_preparation(args.step), end="")
+        elif args.revision or args.step:
+            raise ValueError("--revision and --step are for checkout rendering only")
         elif args.action == "validate":
             validate_configuration()
             validate_checkout_configuration(cluster.ROOT)

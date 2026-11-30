@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts import gitops
+
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = ROOT / "gitops/release-workflows"
 
@@ -148,6 +150,52 @@ class ReleaseExternalStateTests(unittest.TestCase):
         self.assertIn("perfeng-execution-registry", jobs["execution-registry"]["manifest"])
         self.assertEqual(len(registry["spec"]["template"]["spec"]["containers"]), 3)
         self.assertNotIn("kind: Secret", (DIRECTORY / "release-external-state.yaml").read_text())
+
+    def test_checkout_preparation_reuses_native_jobs_with_checkout_names(self) -> None:
+        for step, filename in (
+            ("bucket", "prepare-bucket.yaml"),
+            ("database-roles", "prepare-database-roles.yaml"),
+            ("migration", "schema-migration-job-v1.yaml"),
+            ("schema-qualification", "schema-qualification-job-v1.yaml"),
+            ("runtime-grants", "runtime-grants-job-v1.yaml"),
+            ("execution-registry", "prepare-execution-registry.yaml"),
+        ):
+            with self.subTest(step=step):
+                source = yaml.safe_load((DIRECTORY / filename).read_text(encoding="utf-8"))
+                expected = yaml.safe_load(source["spec"]["templates"][0]["resource"]["manifest"])
+                native = yaml.safe_load(gitops.render_checkout_preparation(step))
+                self.assertEqual(native["apiVersion"], "batch/v1")
+                self.assertEqual(native["kind"], "Job")
+                self.assertEqual(native["metadata"]["generateName"], f"perfeng-checkout-{step}-")
+                self.assertEqual(native["metadata"]["namespace"], expected["metadata"]["namespace"])
+                self.assertNotIn("{{workflow", yaml.safe_dump(native))
+                pod = expected["spec"]["template"]["spec"]
+                if step == "execution-registry":
+                    pod["containers"] = [
+                        item for item in pod["containers"] if item["name"] in {"k6", "analysis"}
+                    ]
+                    self.assertEqual(
+                        [item["name"] for item in pod["containers"]], ["k6", "analysis"]
+                    )
+                self.assertEqual(native["spec"], expected["spec"])
+                self.assertNotIn("ttlSecondsAfterFinished", native["spec"])
+
+    def test_checkout_preparation_selects_only_existing_immutable_inputs(self) -> None:
+        objects = list(yaml.safe_load_all(gitops.render_checkout_preparation("configmaps")))
+        names = {obj["metadata"]["name"] for obj in objects}
+        self.assertEqual(len(objects), 3)
+        self.assertEqual(
+            names,
+            {
+                "perfeng-external-state-scripts-v1",
+                "perfeng-schema-qualification-sql-v1",
+                "perfeng-runtime-grants-sql-v1",
+            },
+        )
+        for obj in objects:
+            self.assertEqual(obj["kind"], "ConfigMap")
+            self.assertEqual(obj["metadata"]["namespace"], "perf-platform")
+            self.assertIs(obj["immutable"], True)
 
     def test_script_configmap_is_versioned_immutable_and_mounted(self) -> None:
         kustomization = yaml.safe_load((DIRECTORY / "kustomization.yaml").read_text())
