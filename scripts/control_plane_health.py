@@ -217,14 +217,20 @@ def checkout_kubectl(kubeconfig: Path, binding: CheckoutBinding) -> list[str]:
     path = kubeconfig.absolute()
     if path.resolve(strict=True) != path or not path.is_file():
         raise ValueError("Checkout requires a dedicated, regular kubeconfig")
-    config = yaml.safe_load(path.read_bytes())
+    try:
+        config = yaml.safe_load(path.read_bytes())
+    except yaml.YAMLError:
+        raise ValueError("Invalid dedicated checkout kubeconfig") from None
     context = selected_kubeconfig_entry(config, "context", binding.context)
     selected = selected_kubeconfig_entry(config, "cluster", context["cluster"])
     user = selected_kubeconfig_entry(config, "user", context["user"])
     cluster.verify_local_docker()
-    kind_config = yaml.safe_load(
-        cluster.run(["kind", "get", "kubeconfig", "--name", binding.cluster_name])
-    )
+    try:
+        kind_config = yaml.safe_load(
+            cluster.run(["kind", "get", "kubeconfig", "--name", binding.cluster_name])
+        )
+    except yaml.YAMLError:
+        raise ValueError("Invalid kubeconfig returned for the named kind cluster") from None
     kind_context = selected_kubeconfig_entry(kind_config, "context", binding.context)
     trusted = selected_kubeconfig_entry(kind_config, "cluster", kind_context["cluster"])
     if (
@@ -325,9 +331,18 @@ def verify_checkout_gitops(
     ]
     observed = set()
     for app in apps:
-        name = app["metadata"]["name"]
+        metadata = app["metadata"]
+        name = metadata["name"]
         selection = expected.get(name)
-        if selection is None or app.get("spec") != selection["spec"]:
+        if (
+            selection is None
+            or metadata.get("namespace") != "argocd"
+            or app.get("spec") != selection["spec"]
+            or any(
+                metadata.get("labels", {}).get(key) != value
+                for key, value in selection["metadata"]["labels"].items()
+            )
+        ):
             raise ValueError(
                 "Checkout target contains an unrelated or differently selected Application"
             )
@@ -344,6 +359,11 @@ def verify_checkout_gitops(
                 raise ValueError(
                     "An approved checkout Application has not synced its reviewed revision"
                 )
+            if (
+                selection["spec"]["project"] != "default"
+                and status.get("health", {}).get("status") != "Healthy"
+            ):
+                raise ValueError("An approved checkout workload Application is not healthy")
         observed.add(name)
     if synced and observed != expected.keys():
         raise ValueError("The checkout GitOps graph is incomplete")

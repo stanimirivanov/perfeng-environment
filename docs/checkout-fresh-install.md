@@ -26,13 +26,23 @@ The approved source and content pins below identify the candidate for rehearsal.
 | Shared Linux kind profile | Infrastructure `a9b6eb0e69c6314a7b04c82e5c51f248be09229e`, pinned Kubernetes 1.35.0 node image, one control plane and workers labeled for generator and SUT |
 | Sample and policy | `sample-sut` 0.2.0 in normal fixture mode with the pinned Python digest, `checkout-api` policy 1.0.0, Contracts 0.13.0 |
 
-Use a private binding for one approved target. Include the full Environment
-revision, raw Deployment Lock SHA-256, profile fingerprint, approved kind name,
-live `kube-system` UID, and exact API server. Keep the dedicated kubeconfig,
-scoped operator access, endpoint, credential delivery, and checkpoint in the
-private handoff. Put only pins, sanitized results, and rollout decisions in the
-review record. The [Environment selection record] describes the owner roles and
-the retained review boundary.
+Use a private JSON binding for one approved target. Use exactly these fields.
+
+| Field | Value |
+|:--|:--|
+| `schemaVersion` | Integer `1` |
+| `environmentRevision` | Separately approved full Environment Git revision |
+| `deploymentLockSha256` | Lowercase hexadecimal SHA-256 of the exact committed lock bytes |
+| `profileFingerprint` | Lowercase hexadecimal fingerprint of the reviewed Linux kind profile |
+| `clusterName` | Approved kind cluster name without the `kind-` context prefix |
+| `clusterUID` | Independently observed `kube-system` UID |
+| `apiServer` | Exact loopback HTTPS API endpoint with its explicit port |
+
+Keep the dedicated kubeconfig, scoped operator access, credential delivery,
+and checkpoint with the binding in the private handoff. Put only pins,
+sanitized results, and rollout decisions in the review record. The
+[Environment selection record] describes the owner roles and the retained
+review boundary.
 
 ## Offline preview
 

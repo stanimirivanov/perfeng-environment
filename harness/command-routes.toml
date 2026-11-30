@@ -365,7 +365,7 @@ definition = "sha256:0b940400b25edaa610309ab357b3234bbf0517ed7ff1c010e5da28ed157
 id = "script:scripts/control_plane_health.py"
 owner = "Control-plane operations"
 purpose = "Verify the local control-plane workload and check the reviewed checkout selection and binding."
-definition = "sha256:a8274565d5dd262154e5e2a36bc87567b5b18c48387790f508b25c8e7187ac39"
+definition = "sha256:0298d6104824066d591f68c7e782181b1f79ba18d240ebe368926ad8704bd4f6"
 
 [[routes]]
 id = "script:scripts/control_plane_maintenance.py"
