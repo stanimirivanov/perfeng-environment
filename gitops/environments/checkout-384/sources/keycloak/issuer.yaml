@@ -1,0 +1,151 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perfeng-checkout-384-keycloak
+  namespace: perf-platform
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: perfeng-checkout-384-keycloak
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: perfeng-checkout-384-keycloak
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: control-plane
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak@sha256:4da21f9a53bcbac1026a0d654b740a81e98e5de4c45457076acc74b4d94b1551
+          args: [start, --import-realm]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: '2'
+              memory: 1536Mi
+          env:
+            - name: KC_HOSTNAME
+              value: https://issuer.checkout-384.test:18458
+            - name: KC_HOSTNAME_STRICT
+              value: 'true'
+            - name: KC_HTTP_ENABLED
+              value: 'true'
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_PROXY_TRUSTED_ADDRESSES
+              valueFrom:
+                configMapKeyRef:
+                  name: perfeng-checkout-384-gateway-proxy
+                  key: proxy-trusted-addresses
+            - name: KC_HEALTH_ENABLED
+              value: 'true'
+            - name: KC_CACHE
+              value: local
+            - name: KC_DB
+              value: postgres
+            - name: KC_DB_URL
+              value: jdbc:postgresql://postgres.perf-platform.svc.cluster.local:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/perfeng/postgres-trust/ca.pem
+            - name: KC_DB_USERNAME
+              value: perfeng_checkout_keycloak
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: perfeng-checkout-384-keycloak-db
+                  key: password
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: perfeng-checkout-384-keycloak-bootstrap
+                  key: username
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: perfeng-checkout-384-keycloak-bootstrap
+                  key: password
+          startupProbe:
+            httpGet:
+              path: /health/started
+              port: management
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            periodSeconds: 5
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+            - name: postgres-trust
+              mountPath: /etc/perfeng/postgres-trust
+              readOnly: true
+      volumes:
+        - name: realm
+          secret:
+            secretName: perfeng-checkout-384-keycloak-realm
+            defaultMode: 0440
+            items:
+              - key: checkout-384-realm.json
+                path: checkout-384-realm.json
+        - name: postgres-trust
+          configMap:
+            name: perfeng-checkout-384-postgres-ca
+            items:
+              - key: ca.pem
+                path: ca.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perfeng-checkout-384-keycloak
+  namespace: perf-platform
+spec:
+  selector:
+    app.kubernetes.io/name: perfeng-checkout-384-keycloak
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: perfeng-checkout-384-keycloak-ingress
+  namespace: perf-platform
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: perfeng-checkout-384-keycloak
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports:
+            - port: '8080'
+              protocol: TCP

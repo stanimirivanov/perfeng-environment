@@ -1,0 +1,63 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: perfeng-checkout-384
+  namespace: perf-platform
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: checkout-https
+      hostname: '*.checkout-384.test'
+      port: 18458
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: perfeng-checkout-384-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - kind: HTTPRoute
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: perfeng-checkout-384-issuer
+  namespace: perf-platform
+spec:
+  parentRefs:
+    - name: perfeng-checkout-384
+      sectionName: checkout-https
+  hostnames: [issuer.checkout-384.test]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /realms/checkout-384
+        - path:
+            type: PathPrefix
+            value: /resources
+      backendRefs:
+        - name: perfeng-checkout-384-keycloak
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: perfeng-checkout-384-api
+  namespace: perf-platform
+spec:
+  parentRefs:
+    - name: perfeng-checkout-384
+      sectionName: checkout-https
+  hostnames: [api.checkout-384.test]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/runs
+      backendRefs:
+        - name: control-plane
+          port: 8080
