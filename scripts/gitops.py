@@ -102,21 +102,37 @@ CHECKOUT_FOUNDATION = {
     "seaweedfs": "perf-platform",
     "sample-sut": "perf-sut",
 }
-# PostgreSQL TLS, issuer and Gateway are separate checkout-384 handoffs.
 CHECKOUT_384_FOUNDATION = {"seaweedfs": "perf-platform", "sample-sut": "perf-sut"}
+CHECKOUT_384_TRUST_REVISION = "4a786360603099da7c3b5f3619a9e1fbc7446031"
+CHECKOUT_384_TRUST = {
+    "postgres": ("access.yaml", "kustomization.yaml"),
+    "keycloak": ("issuer.yaml", "kustomization.yaml"),
+    "https": ("gateway.yaml", "kustomization.yaml"),
+}
 CHECKOUT_NAMESPACES = ("perf-generators", "perf-platform", "perf-sut")
 CHECKOUT_RESOURCES = (
     "namespaces.yaml",
     "project.yaml",
     *(f"{name}-application.yaml" for name in (*CHECKOUT_FOUNDATION, "control-plane")),
 )
-CHECKOUT_384_RESOURCES = tuple(
-    name for name in CHECKOUT_RESOURCES if name != "postgres-application.yaml"
+CHECKOUT_384_RESOURCES = (
+    "namespaces.yaml",
+    "project.yaml",
+    *(
+        f"{name}-application.yaml"
+        for name in (*CHECKOUT_384_FOUNDATION, *CHECKOUT_384_TRUST, "control-plane")
+    ),
 )
 CHECKOUT_RESOURCE_TYPES = {
     "": ("ConfigMap", "Service", "ServiceAccount"),
     "apps": ("Deployment", "StatefulSet"),
     "rbac.authorization.k8s.io": ("Role", "RoleBinding"),
+}
+CHECKOUT_384_RESOURCE_TYPES = {
+    **CHECKOUT_RESOURCE_TYPES,
+    "networking.k8s.io": ("NetworkPolicy",),
+    "cilium.io": ("CiliumNetworkPolicy",),
+    "gateway.networking.k8s.io": ("Gateway", "HTTPRoute"),
 }
 CLUSTER_SERVER = "https://kubernetes.default.svc"
 
@@ -452,6 +468,28 @@ def checkout_sync_policy(*, self_heal: bool, enabled: bool = True) -> dict[str, 
     }
 
 
+def checkout_384_trust_source(workload: str) -> dict[str, Any]:
+    """Return the exact Argo source selection for a checkout-384 trust child."""
+    revision = {"repoURL": REPOSITORY_URL, "targetRevision": CHECKOUT_384_TRUST_REVISION}
+    native = {**revision, "path": f"{CHECKOUT_384_DIRECTORY}/sources/{workload}"}
+    if workload != "postgres":
+        return {"source": native}
+    chart = {
+        **revision,
+        "path": "charts/postgres",
+        "helm": {
+            "releaseName": "postgres",
+            "valuesObject": {
+                "tls": {
+                    "secretName": "perfeng-checkout-384-postgres-server-tls",
+                    "accessConfigMap": "perfeng-checkout-384-postgres-access",
+                },
+            },
+        },
+    }
+    return {"sources": [chart, native]}
+
+
 def validate_checkout_configuration(
     root: Path, *, checkout_384: bool = False
 ) -> dict[str, dict[str, Any]]:
@@ -481,6 +519,7 @@ def validate_checkout_configuration(
         raise ValueError("Invalid checkout namespaces")
 
     project = load_yaml(directory / "project.yaml")
+    resource_types = CHECKOUT_384_RESOURCE_TYPES if checkout_384 else CHECKOUT_RESOURCE_TYPES
     if project != {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "AppProject",
@@ -500,7 +539,7 @@ def validate_checkout_configuration(
             "destinations": [checkout_destination(name) for name in CHECKOUT_NAMESPACES],
             "namespaceResourceWhitelist": [
                 {"group": group, "kind": kind}
-                for group, kinds in CHECKOUT_RESOURCE_TYPES.items()
+                for group, kinds in resource_types.items()
                 for kind in kinds
             ],
         },
@@ -509,7 +548,28 @@ def validate_checkout_configuration(
 
     children = {}
     foundations = CHECKOUT_384_FOUNDATION if checkout_384 else CHECKOUT_FOUNDATION
-    for workload, namespace in foundations.items():
+    sources = {
+        workload: (
+            namespace,
+            {
+                "source": {
+                    "repoURL": REPOSITORY_URL,
+                    "targetRevision": CHECKOUT_FOUNDATION_REVISION,
+                    "path": f"charts/{workload}",
+                    "helm": {"releaseName": workload},
+                },
+            },
+        )
+        for workload, namespace in foundations.items()
+    }
+    if checkout_384:
+        sources.update(
+            {
+                workload: (CONTROL_PLANE_NAMESPACE, checkout_384_trust_source(workload))
+                for workload in CHECKOUT_384_TRUST
+            }
+        )
+    for workload, (namespace, source) in sources.items():
         application = load_yaml(directory / f"{workload}-application.yaml")
         if application != {
             "apiVersion": "argoproj.io/v1alpha1",
@@ -521,12 +581,7 @@ def validate_checkout_configuration(
             },
             "spec": {
                 "project": project_name,
-                "source": {
-                    "repoURL": REPOSITORY_URL,
-                    "targetRevision": CHECKOUT_FOUNDATION_REVISION,
-                    "path": f"charts/{workload}",
-                    "helm": {"releaseName": workload},
-                },
+                **source,
                 "destination": checkout_destination(namespace),
                 "syncPolicy": checkout_sync_policy(
                     self_heal=not checkout_384, enabled=not checkout_384
@@ -565,6 +620,23 @@ def checkout_root_application(
     ):
         if read(path) != (root / path).read_bytes():
             raise ValueError("Checkout graph or lock differs from the reviewed Environment commit")
+    if checkout_384:
+        read_trust = revision_reader(root, REPOSITORY_URL, CHECKOUT_384_TRUST_REVISION)
+        trust_paths = (
+            "charts/postgres/Chart.yaml",
+            "charts/postgres/values.yaml",
+            "charts/postgres/values.schema.json",
+            "charts/postgres/templates/service.yaml",
+            "charts/postgres/templates/statefulset.yaml",
+            *(
+                f"{directory}/sources/{workload}/{name}"
+                for workload, files in CHECKOUT_384_TRUST.items()
+                for name in files
+            ),
+        )
+        for path in trust_paths:
+            if read_trust(path) != (root / path).read_bytes():
+                raise ValueError(f"Checkout trust source differs from the reviewed commit: {path}")
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Application",

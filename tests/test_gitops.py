@@ -69,12 +69,45 @@ class GitOpsTests(unittest.TestCase):
         self.assertEqual(application["spec"]["source"]["path"], "gitops/environments/checkout-384")
         self.assertFalse(application["spec"]["syncPolicy"]["automated"]["enabled"])
         children = gitops.validate_checkout_configuration(root, checkout_384=True)
-        self.assertEqual(set(children), {"control-plane", "seaweedfs", "sample-sut"})
+        self.assertEqual(
+            set(children),
+            {"control-plane", "seaweedfs", "sample-sut", "postgres", "keycloak", "https"},
+        )
         for child in children.values():
-            self.assertFalse(child["spec"]["syncPolicy"]["automated"]["enabled"])
+            self.assertEqual(
+                child["spec"]["syncPolicy"]["automated"],
+                {"enabled": False, "prune": False, "selfHeal": False},
+            )
+        postgres_sources = children["postgres"]["spec"]["sources"]
+        self.assertEqual(
+            postgres_sources[0]["helm"]["valuesObject"]["tls"],
+            {
+                "secretName": "perfeng-checkout-384-postgres-server-tls",
+                "accessConfigMap": "perfeng-checkout-384-postgres-access",
+            },
+        )
+        for source in (
+            *postgres_sources,
+            children["keycloak"]["spec"]["source"],
+            children["https"]["spec"]["source"],
+        ):
+            self.assertEqual(source["targetRevision"], gitops.CHECKOUT_384_TRUST_REVISION)
         values = children["control-plane"]["spec"]["sources"][0]["helm"]["valuesObject"]
         self.assertEqual(values["namedCheckoutSecret"], "perfeng-checkout-384-named-admission")
         self.assertEqual(values["postgresTrustConfigMap"], "perfeng-checkout-384-postgres-ca")
+
+    def test_checkout_384_refuses_drift_in_pinned_trust_source(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+
+        def read(path: str) -> bytes:
+            contents = (root / path).read_bytes()
+            return contents + b"\n" if path.endswith("/https/gateway.yaml") else contents
+
+        with (
+            patch.object(gitops, "revision_reader", return_value=read),
+            self.assertRaisesRegex(ValueError, "Checkout trust source differs.*gateway.yaml"),
+        ):
+            gitops.checkout_root_application(root, "1" * 40, checkout_384=True)
 
     def test_project_sources_are_limited_to_child_application_repositories(self) -> None:
         applications = [

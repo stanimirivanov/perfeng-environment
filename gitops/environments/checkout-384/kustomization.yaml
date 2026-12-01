@@ -5,4 +5,7 @@ resources:
 - project.yaml
 - seaweedfs-application.yaml
 - sample-sut-application.yaml
+- postgres-application.yaml
+- keycloak-application.yaml
+- https-application.yaml
 - control-plane-application.yaml

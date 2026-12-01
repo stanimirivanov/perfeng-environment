@@ -35,3 +35,11 @@ spec:
     kind: Role
   - group: rbac.authorization.k8s.io
     kind: RoleBinding
+  - group: networking.k8s.io
+    kind: NetworkPolicy
+  - group: cilium.io
+    kind: CiliumNetworkPolicy
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute

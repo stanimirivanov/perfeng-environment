@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: perfeng-checkout-384-https
+  namespace: argocd
+  labels:
+    app.kubernetes.io/managed-by: perfeng-environment
+    perfeng.io/environment: checkout-384
+    perfeng.io/workload: https
+spec:
+  project: perfeng-checkout-384
+  source:
+    repoURL: https://github.com/stanimirivanov/perfeng-environment.git
+    targetRevision: 4a786360603099da7c3b5f3619a9e1fbc7446031
+    path: gitops/environments/checkout-384/sources/https
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: perf-platform
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=false
