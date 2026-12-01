@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: perfeng-checkout-384-sample-sut
+  namespace: argocd
+  labels:
+    app.kubernetes.io/managed-by: perfeng-environment
+    perfeng.io/environment: checkout-384
+    perfeng.io/workload: sample-sut
+spec:
+  project: perfeng-checkout-384
+  source:
+    repoURL: https://github.com/stanimirivanov/perfeng-environment.git
+    targetRevision: 8a61a8e02733dc90214bc94eca9de36f7862a3ae
+    path: charts/sample-sut
+    helm:
+      releaseName: sample-sut
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: perf-sut
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=false

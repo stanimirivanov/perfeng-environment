@@ -104,6 +104,32 @@ def live_resources() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
 
 
 class ControlPlaneHealthTests(unittest.TestCase):
+    def test_checkout_384_refuses_live_use_before_reading_any_binding(self) -> None:
+        output = io.StringIO()
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "control_plane_health.py",
+                    "--checkout-384",
+                    "--execute",
+                    "--revision",
+                    "1" * 40,
+                    "--checkout-binding",
+                    "unread-binding.json",
+                    "--kubeconfig",
+                    "unread-kubeconfig",
+                    "--stage",
+                    "substrate",
+                ],
+            ),
+            patch.object(health.cluster, "run") as run,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(health.main(), 1)
+        self.assertIn("checkout-384 preview is offline only", output.getvalue())
+        run.assert_not_called()
+
     def test_checkout_preview_checks_binding_without_using_cluster(self) -> None:
         root = Path(__file__).resolve().parents[1]
         revision = "1" * 40

@@ -20,6 +20,9 @@ if __package__:
     )
     from .control_plane_registry import SECRET as IMAGE_PULL_SECRET
     from .control_plane_release import (
+        CHECKOUT_384_INFRASTRUCTURE_PIN,
+        CHECKOUT_384_LOCK,
+        CHECKOUT_384_TARGET,
         CHECKOUT_LOCK,
         DEFAULT_CONTROL_PLANE_ROOT,
         DEFAULT_INFRASTRUCTURE_ROOT,
@@ -40,6 +43,9 @@ else:
     import postgres
     from control_plane_registry import SECRET as IMAGE_PULL_SECRET
     from control_plane_release import (
+        CHECKOUT_384_INFRASTRUCTURE_PIN,
+        CHECKOUT_384_LOCK,
+        CHECKOUT_384_TARGET,
         CHECKOUT_LOCK,
         DEFAULT_CONTROL_PLANE_ROOT,
         DEFAULT_INFRASTRUCTURE_ROOT,
@@ -423,8 +429,12 @@ def verify_checkout_inputs(kube: list[str], release: DeploymentLock, k8s_root: P
             raise ValueError("Live ConfigMap differs from the immutable checkout package")
 
 
-def verify_checkout(args: argparse.Namespace, root: Path = cluster.ROOT) -> None:
+def verify_checkout(
+    args: argparse.Namespace, root: Path = cluster.ROOT, *, checkout_384: bool = False
+) -> None:
     """Preview the exact checkout selection before any optional, bounded live observation."""
+    if checkout_384 and (args.execute or args.kubeconfig or args.stage):
+        raise ValueError("The checkout-384 preview is offline only")
     gitops = (
         importlib.import_module(".gitops", __package__)
         if __package__
@@ -439,11 +449,14 @@ def verify_checkout(args: argparse.Namespace, root: Path = cluster.ROOT) -> None
         raise ValueError(
             "Checkout preview needs --revision and live observation needs --kubeconfig and --stage"
         )
-    root_application = gitops.checkout_root_application(root, args.revision)
-    children = gitops.validate_checkout_configuration(root)
-    lock_path = root / CHECKOUT_LOCK
+    root_application = gitops.checkout_root_application(
+        root, args.revision, checkout_384=checkout_384
+    )
+    lock_path = root / (CHECKOUT_384_LOCK if checkout_384 else CHECKOUT_LOCK)
     release = validate_release(lock_path, args.k8s_root, args.control_plane_root)
-    descriptor, fingerprint = checkout_profile(release, args.k8s_root, args.infrastructure_root)
+    descriptor, fingerprint = checkout_profile(
+        release, args.k8s_root, args.infrastructure_root, checkout_384=checkout_384
+    )
     with args.checkout_binding.open("rb") as file:
         raw_binding = file.read(4097)
     if len(raw_binding) > 4096:
@@ -454,12 +467,41 @@ def verify_checkout(args: argparse.Namespace, root: Path = cluster.ROOT) -> None
         hashlib.sha256(lock_path.read_bytes()).hexdigest(),
         fingerprint,
     )
+    if checkout_384:
+        pin = json.loads(
+            (root / CHECKOUT_384_INFRASTRUCTURE_PIN).read_bytes(), object_pairs_hook=unique_object
+        )
+        target = json.loads(
+            (root / CHECKOUT_384_TARGET).read_bytes(), object_pairs_hook=unique_object
+        )
+        infrastructure = descriptor["source"]
+        if pin != {
+            "schemaVersion": 1,
+            "source": {
+                "repository": infrastructure["repository"] + ".git",
+                "revision": infrastructure["gitSha"],
+            },
+        }:
+            raise ValueError("Checkout-384 Infrastructure pin differs from the verified profile")
+        if (
+            target
+            != {
+                "profile": "kind-perfeng-checkout",
+                "clusterName": "perfeng-checkout-384",
+                "disposable": True,
+                "providerPin": CHECKOUT_384_INFRASTRUCTURE_PIN,
+                "httpsPort": 18458,
+            }
+            or binding.cluster_name != target["clusterName"]
+        ):
+            raise ValueError("Checkout-384 binding must select the reviewed disposable target")
     if not args.execute:
         print(
             "Checkout preview verified the reviewed Environment commit, deployment lock, Linux profile and private binding."
         )
         return
     synced = args.stage == "synced"
+    children = gitops.validate_checkout_configuration(root)
     expected = {app["metadata"]["name"]: app for app in [root_application, *children.values()]}
     with cluster.command_deadline(360):
         kube = checkout_kubectl(args.kubeconfig, binding)
@@ -481,6 +523,9 @@ def verify_checkout(args: argparse.Namespace, root: Path = cluster.ROOT) -> None
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument(
+        "--checkout-384", action="store_true", help="Verify only the checkout-384 offline preview"
+    )
     parser.add_argument("--checkout-binding", type=Path)
     parser.add_argument("--revision")
     parser.add_argument("--k8s-root", type=Path, default=DEFAULT_K8S_ROOT)
@@ -490,8 +535,10 @@ def main() -> int:
     parser.add_argument("--stage", choices=["substrate", "synced"])
     args = parser.parse_args()
     try:
+        if args.checkout_384 and not args.checkout_binding:
+            raise ValueError("--checkout-384 requires --checkout-binding")
         if args.checkout_binding:
-            verify_checkout(args)
+            verify_checkout(args, checkout_384=args.checkout_384)
         elif args.revision or args.kubeconfig or args.stage:
             raise ValueError("Checkout options require --checkout-binding")
         elif args.execute:

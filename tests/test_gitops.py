@@ -59,6 +59,23 @@ class GitOpsTests(unittest.TestCase):
             ],
         )
 
+    def test_checkout_384_renders_only_approved_children_without_automatic_sync(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        with patch.object(
+            gitops, "revision_reader", return_value=lambda path: (root / path).read_bytes()
+        ):
+            application = gitops.checkout_root_application(root, "1" * 40, checkout_384=True)
+        self.assertEqual(application["metadata"]["name"], "perfeng-checkout-384-root")
+        self.assertEqual(application["spec"]["source"]["path"], "gitops/environments/checkout-384")
+        self.assertFalse(application["spec"]["syncPolicy"]["automated"]["enabled"])
+        children = gitops.validate_checkout_configuration(root, checkout_384=True)
+        self.assertEqual(set(children), {"control-plane", "seaweedfs", "sample-sut"})
+        for child in children.values():
+            self.assertFalse(child["spec"]["syncPolicy"]["automated"]["enabled"])
+        values = children["control-plane"]["spec"]["sources"][0]["helm"]["valuesObject"]
+        self.assertEqual(values["namedCheckoutSecret"], "perfeng-checkout-384-named-admission")
+        self.assertEqual(values["postgresTrustConfigMap"], "perfeng-checkout-384-postgres-ca")
+
     def test_project_sources_are_limited_to_child_application_repositories(self) -> None:
         applications = [
             {"spec": {"source": {"repoURL": gitops.REPOSITORY_URL}}},

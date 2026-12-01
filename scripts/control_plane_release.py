@@ -28,9 +28,21 @@ DEFAULT_CONTROL_PLANE_ROOT = ROOT.parent / "perfeng-control-plane"
 DEFAULT_INFRASTRUCTURE_ROOT = ROOT.parent / "k8s-infrastructure"
 CHECKOUT_LOCK = "deployments/local-checkout-control-plane.json"
 CHECKOUT_BUNDLE = "bundles/local-kind-checkout/1.0.0"
+CHECKOUT_384_LOCK = "deployments/checkout-384-control-plane.json"
+CHECKOUT_384_BUNDLE = "bundles/local-kind-checkout/1.1.0"
+CHECKOUT_384_INFRASTRUCTURE_PIN = "deployments/checkout-384-infrastructure.json"
+CHECKOUT_384_TARGET = "targets/checkout-384.json"
 CHECKOUT_DESCRIPTOR = "identities/checkout-environment.json"
+CHECKOUT_REGISTRY_PATHS = (
+    "jobs/analysis.yaml",
+    "jobs/checkout.json",
+    "jobs/reporting.yaml",
+    "policies/checkout-smoke.json",
+    "registry.json",
+)
 INFRASTRUCTURE_REPOSITORY = "https://github.com/stanimirivanov/k8s-infrastructure"
 INFRASTRUCTURE_CONFIGURATION = "clusters/local-kind/iac-pilot/main.tf"
+CHECKOUT_384_CONFIGURATION = "clusters/local-kind/kind-perfeng-checkout/main.tf"
 CONTROL_PLANE_REPOSITORY = "https://github.com/stanimirivanov/perfeng-control-plane.git"
 DEPLOYMENT_REPOSITORY = "https://github.com/stanimirivanov/perfeng-k8s.git"
 CONTROL_PLANE_IMAGE = re.compile(
@@ -336,11 +348,11 @@ def validate_deployment_source(lock: DeploymentLock, read: Callable[[str], bytes
 
 
 def checkout_profile(
-    lock: DeploymentLock, k8s_root: Path, infrastructure_root: Path
+    lock: DeploymentLock, k8s_root: Path, infrastructure_root: Path, *, checkout_384: bool = False
 ) -> tuple[dict[str, Any], str]:
     """Read the selected checkout profile and compare it to its reviewed Infrastructure bytes."""
     if (
-        lock.bundle_path != CHECKOUT_BUNDLE
+        lock.bundle_path != (CHECKOUT_384_BUNDLE if checkout_384 else CHECKOUT_BUNDLE)
         or lock.entry_contracts_versions != ("0.13.0",)
         or lock.contracts_version != "registry"
     ):
@@ -351,6 +363,11 @@ def checkout_profile(
     entries = manifest["entries"]
     if len(entries) != 1 or entries[0]["testId"] != "checkout-api" or "benchmark" in entries[0]:
         raise ValueError("Checkout registry must select only checkout-api")
+    if checkout_384 and entries[0].get("principals") != [
+        "local-operator",
+        "perfeng:named-checkout",
+    ]:
+        raise ValueError("Checkout-384 registry principals differ from the reviewed selection")
     raw_descriptor = read(prefix + CHECKOUT_DESCRIPTOR)
     descriptor = json.loads(raw_descriptor, object_pairs_hook=unique_object)
     profile = descriptor["cluster"]
@@ -359,17 +376,19 @@ def checkout_profile(
     ).hexdigest()
     selected = {
         "id": "local-kind-checkout-linux",
-        "version": "1.0.0",
+        "version": "1.1.0" if checkout_384 else "1.0.0",
         "sha256": hashlib.sha256(raw_descriptor).hexdigest(),
         "fingerprint": fingerprint,
     }
+    configuration = CHECKOUT_384_CONFIGURATION if checkout_384 else INFRASTRUCTURE_CONFIGURATION
     if (
         entries[0]["environment"] != selected
         or descriptor["id"] != selected["id"]
         or descriptor["version"] != selected["version"]
         or descriptor["platform"] != "linux-amd64"
         or descriptor["source"]["repository"] != INFRASTRUCTURE_REPOSITORY
-        or profile["configuration"] != INFRASTRUCTURE_CONFIGURATION
+        or profile["configuration"] != configuration
+        or (checkout_384 and profile.get("profile") != "kind-perfeng-checkout")
     ):
         raise ValueError("Checkout registry differs from the reviewed Linux kind profile")
     infrastructure_revision = string(
@@ -378,14 +397,32 @@ def checkout_profile(
     read_infra = revision_reader(
         infrastructure_root, INFRASTRUCTURE_REPOSITORY, infrastructure_revision
     )
-    if hashlib.sha256(read_infra(INFRASTRUCTURE_CONFIGURATION)).hexdigest() != profile["sha256"]:
+    if hashlib.sha256(read_infra(configuration)).hexdigest() != profile["sha256"]:
         raise ValueError("Checkout profile differs from the reviewed Infrastructure configuration")
     read_provenance = revision_reader(
         k8s_root, DEPLOYMENT_REPOSITORY, lock.package_provenance_revision
     )
-    for path, digest in json.loads(
-        read(prefix + "provenance.json"), object_pairs_hook=unique_object
-    )["files"].items():
+    raw_provenance = read(prefix + "provenance.json")
+    provenance = json.loads(raw_provenance, object_pairs_hook=unique_object)
+    if checkout_384 and (
+        read_provenance(prefix + "provenance.json") != raw_provenance
+        or provenance.get("controlPlaneValidator")
+        != {
+            "repository": CONTROL_PLANE_REPOSITORY.removesuffix(".git"),
+            "gitSha": lock.source_revision,
+        }
+        or set(provenance["files"])
+        != {
+            "identities/analysis-image.json",
+            "identities/catalogue.json",
+            CHECKOUT_DESCRIPTOR,
+            "identities/k6-image.json",
+            "identities/workloads/checkout-smoke.json",
+            *CHECKOUT_REGISTRY_PATHS,
+        }
+    ):
+        raise ValueError("Checkout-384 bundle provenance differs from the reviewed image or files")
+    for path, digest in provenance["files"].items():
         if hashlib.sha256(read_provenance(prefix + path)).hexdigest() != digest:
             raise ValueError("Checkout bundle provenance differs from the reviewed source")
         if hashlib.sha256(read(prefix + path)).hexdigest() != digest:

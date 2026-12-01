@@ -719,6 +719,11 @@ diagnostic, then rerun the harness.
 
 ## Checkout-only installation stops
 
+For `checkout-384`, use the [qualification preview](checkout-384-preview.md).
+If the preview refuses a stale lock, profile, or revision, compare the pinned
+Git objects and privately issued target binding. If it refuses `--execute`,
+use the offline command and complete the listed deployment handoffs.
+
 Follow the [checkout fresh-install procedure](checkout-fresh-install.md). For
 an offline preview refusal, compare the clean Environment checkout, lock digest,
 and profile fingerprint with the approved private binding. For a live refusal,

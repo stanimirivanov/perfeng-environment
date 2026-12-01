@@ -1,0 +1,52 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: perfeng-checkout-384-control-plane
+  namespace: argocd
+  labels:
+    app.kubernetes.io/managed-by: perfeng-environment
+    perfeng.io/environment: checkout-384
+    perfeng.io/workload: control-plane
+spec:
+  project: perfeng-checkout-384
+  sources:
+  - repoURL: https://github.com/stanimirivanov/perfeng-k8s.git
+    targetRevision: 8678185529e58226663d6d253b19c9423fed6e4e
+    path: charts/control-plane
+    helm:
+      releaseName: control-plane
+      valuesObject:
+        image: ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7
+        executionNamespace: perf-generators
+        imagePullSecret: perfeng-control-plane-registry
+        runtimeConfigMap: perfeng-control-plane-runtime-315a2eede8ff
+        runtimeSecret: perfeng-control-plane-runtime
+        authenticationSecret: perfeng-control-plane-authentication
+        registryConfigMap: perfeng-runtime-registry-d6419600a209
+        namedCheckoutSecret: perfeng-checkout-384-named-admission
+        postgresTrustConfigMap: perfeng-checkout-384-postgres-ca
+        registryItems:
+        - key: jobs--analysis.yaml
+          path: jobs/analysis.yaml
+        - key: jobs--checkout.json
+          path: jobs/checkout.json
+        - key: jobs--reporting.yaml
+          path: jobs/reporting.yaml
+        - key: policies--checkout-smoke.json
+          path: policies/checkout-smoke.json
+        - key: registry.json
+          path: registry.json
+        httpPort: 8080
+  - repoURL: https://github.com/stanimirivanov/perfeng-k8s.git
+    targetRevision: 8678185529e58226663d6d253b19c9423fed6e4e
+    path: packages/runtime-inputs/local-kind-checkout-1.1.0
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: perf-platform
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=false
