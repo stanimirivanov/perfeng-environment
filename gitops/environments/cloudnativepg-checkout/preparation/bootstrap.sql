@@ -52,14 +52,18 @@ BEGIN
            WHERE pid = pg_backend_pid() AND ssl AND version IN ('TLSv1.2','TLSv1.3')
        )
        OR NOT EXISTS (
-           SELECT FROM pg_roles WHERE rolname = session_user AND rolcanlogin AND rolcreatedb
+           SELECT FROM pg_roles login WHERE rolname = session_user AND rolcanlogin AND rolcreatedb
              AND NOT (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls)
+             AND NOT EXISTS (SELECT FROM pg_auth_members WHERE login.oid IN (roleid, member))
+             AND has_database_privilege(login.oid, 'perfeng', 'CONNECT')
+             AND NOT has_database_privilege(login.oid, 'perfeng',
+                 'CREATE, TEMPORARY, CONNECT WITH GRANT OPTION')
        )
        OR NOT EXISTS (
            SELECT FROM pg_database
            WHERE datname = 'perfeng' AND datdba = 'postgres'::regrole AND datallowconn AND NOT datistemplate
        ) THEN
-        RAISE EXCEPTION 'Provisioning requires the reviewed TLS session and perfeng owner';
+        RAISE EXCEPTION 'Provisioning requires the reviewed TLS session, perfeng owner and provisioner authority';
     END IF;
 END;
 $body$;
@@ -213,8 +217,8 @@ $body$;
 CREATE FUNCTION perfeng_preparation.prepare_control_roles(migration_password text, runtime_password text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
 BEGIN
-    PERFORM perfeng_preparation.check_provisioner();
     PERFORM pg_advisory_xact_lock(706572, 448);
+    PERFORM perfeng_preparation.check_provisioner();
     PERFORM perfeng_preparation.check_control_absence();
     IF migration_password = runtime_password THEN
         RAISE EXCEPTION 'Control Plane logins require separate credentials';

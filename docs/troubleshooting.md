@@ -2271,8 +2271,13 @@ See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transact
   notes. [Fixture prerequisites](development/harness.md#named-checkout-preparation-fixtures)
 
 - For the CloudNativePG candidate, `CHECKOUT_TRUST` identifies a missing or
-  different public CA input. `CHECKOUT_INPUT` identifies a missing or
-  unexpected stage credential. `CHECKOUT_DATABASE` identifies refusal by the
-  named stage. Preserve a role-only Keycloak result or closed database for the
-  DBA to review. A new session cannot resume the guarded database handoff.
+  mismatched public CA before the stage or native migrator starts. A native
+  migration connection failure with an approved digest calls for checking the
+  serving certificate chain and hostname. `CHECKOUT_INPUT` identifies a
+  missing or unexpected stage credential. For `CHECKOUT_DATABASE`, check the
+  named stage, including provisioner authority on first install and denied
+  runtime privileges on repeat. Preserve a role-only Keycloak result or closed
+  database for DBA review. A new session cannot resume the guarded database
+  handoff. A capture-limit failure means the fixture could not qualify log
+  redaction for that run.
   [Candidate fixture and recovery](cloudnativepg-checkout-database-fixture.md)

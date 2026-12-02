@@ -81,4 +81,33 @@ BEGIN
   END LOOP;
 END;
 $verify$;
+DO $verify_additional_authority$
+BEGIN
+  -- PostgreSQL cannot call a trigger routine directly; its trigger ACL semantics
+  -- belong to the pinned migrations. Deny every additional callable routine.
+  IF EXISTS (
+    SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='perfeng_control' AND (
+      has_function_privilege('perfeng_runtime', p.oid, 'EXECUTE WITH GRANT OPTION')
+      OR (p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
+          AND p.oid NOT IN (
+              'perfeng_control.lock_named_checkout_authority(text,text,text,text,text)'::regprocedure,
+              'perfeng_control.bind_named_checkout(text,text,text,text,text,text,text,text)'::regprocedure
+          )
+          AND has_function_privilege('perfeng_runtime', p.oid, 'EXECUTE'))
+    )
+  ) THEN
+    RAISE EXCEPTION 'Runtime callable routine privileges differ from policy';
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='perfeng_control'
+      AND CASE WHEN c.relkind='S'
+        THEN has_sequence_privilege('perfeng_runtime', c.oid, 'USAGE, SELECT, UPDATE')
+      END
+  ) THEN
+    RAISE EXCEPTION 'Runtime sequence privileges differ from policy';
+  END IF;
+END;
+$verify_additional_authority$;
 COMMIT;

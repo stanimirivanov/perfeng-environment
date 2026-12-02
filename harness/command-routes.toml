@@ -647,7 +647,7 @@ definition = "sha256:f01c80bb5f05c4a1988a1ec45fd8488e7ffb6168bac0b009e301501eb18
 id = "script:tests/integration/cloudnativepg_checkout_database.py"
 owner = "Environment GitOps"
 purpose = "Resolve pinned candidate images and qualify restricted provisioning on isolated PostgreSQL with synthetic inputs."
-definition = "sha256:6db146f743a103aa071fe369e9beeede72d1196a2e8d48459d896d0761272472"
+definition = "sha256:c522f68dc02f1c985fd22ba4ac0f1062a58f9b9e414862497e59c0aa41a06b7e"
 
 [[routes]]
 id = "script:tests/integration/named_checkout_database.py"

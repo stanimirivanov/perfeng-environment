@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import subprocess
 import tempfile
 import time
@@ -16,8 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
-from scripts.cloudnativepg_checkout import HOST, TRUST, check_write_inputs, migration_invocation
-from scripts.cluster import command_deadline, verify_local_docker
+from scripts.cloudnativepg_checkout import (
+    HOST,
+    TRUST,
+    migration_invocation,
+    provision_first_install,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PREPARATION = ROOT / "gitops/environments/cloudnativepg-checkout/preparation"
@@ -26,13 +31,15 @@ PROVISIONER = "perfeng_checkout_provisioner"
 KEYCLOAK = "perfeng_checkout_keycloak"
 MIGRATION = "perfeng_migration"
 RUNTIME = "perfeng_runtime"
+MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024
 PSQL = ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"]
 START = r"""
 if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then
-    initdb -D /var/lib/postgresql/data --auth-local=peer --auth-host=scram-sha-256
+    setpriv --reuid=postgres --regid=postgres --init-groups \
+        initdb -D /var/lib/postgresql/data --auth-local=peer --auth-host=scram-sha-256
 fi
-install -m 0600 /fixture/server.key /tmp/server.key
-exec postgres -D /var/lib/postgresql/data -c listen_addresses='*' \
+install -o postgres -g postgres -m 0600 /fixture/server.key /tmp/server.key
+exec setpriv --reuid=postgres --regid=postgres --init-groups postgres -D /var/lib/postgresql/data -c listen_addresses='*' \
     -c hba_file=/fixture/pg_hba.conf -c ssl=on -c ssl_min_protocol_version=TLSv1.2 \
     -c ssl_cert_file=/fixture/server.crt -c ssl_key_file=/tmp/server.key \
     -c log_destination=csvlog -c logging_collector=on -c log_directory=log \
@@ -43,6 +50,74 @@ exec postgres -D /var/lib/postgresql/data -c listen_addresses='*' \
 def require(passed: bool, message: str) -> None:
     if not passed:
         raise AssertionError(message)
+
+
+def capture_command(
+    label: str,
+    argv: list[str],
+    *,
+    sql: str | None,
+    env: dict[str, str] | None,
+    timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    """Capture whole streams within a deadline and an aggregate byte limit."""
+    deadline = time.monotonic() + timeout
+    with tempfile.TemporaryFile() as private_input, selectors.DefaultSelector() as streams:
+        if sql is not None:
+            private_input.write(sql.encode())
+            private_input.seek(0)
+        with subprocess.Popen(
+            argv,
+            stdin=private_input if sql is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        ) as process:
+            assert process.stdout is not None and process.stderr is not None
+            stdout, stderr = bytearray(), bytearray()
+            streams.register(process.stdout, selectors.EVENT_READ, stdout)
+            streams.register(process.stderr, selectors.EVENT_READ, stderr)
+            try:
+                while streams.get_map():
+                    remaining = deadline - time.monotonic()
+                    ready = streams.select(remaining) if remaining > 0 else []
+                    if not ready:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    for key, _ in ready:
+                        limit = MAX_COMMAND_OUTPUT_BYTES - len(stdout) - len(stderr)
+                        chunk = os.read(key.fd, min(64 * 1024, limit + 1))
+                        if len(chunk) > limit:
+                            raise AssertionError(
+                                f"{label} exceeded the capture limit; output withheld"
+                            )
+                        if chunk:
+                            key.data.extend(chunk)
+                        else:
+                            streams.unregister(key.fileobj)
+                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+            except BaseException:
+                process.kill()
+                raise
+    try:
+        return subprocess.CompletedProcess(argv, status, stdout.decode(), stderr.decode())
+    except UnicodeDecodeError:
+        raise AssertionError(f"{label} emitted invalid UTF-8; output withheld") from None
+
+
+def local_docker_endpoint() -> str:
+    """Read the selected engine once and admit only a local Unix socket."""
+    override = os.environ.get("DOCKER_HOST")
+    if override and not override.startswith("unix:///"):
+        raise ValueError("Remote Docker endpoints are not allowed for the checkout fixture")
+    command = ["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]
+    try:
+        result = capture_command("Read Docker context", command, sql=None, env=None, timeout=30)
+        endpoint = json.loads(result.stdout)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError):
+        raise ValueError("Cannot verify the fixture's Docker context") from None
+    if result.returncode or not isinstance(endpoint, str) or not endpoint.startswith("unix:///"):
+        raise ValueError("Select a local Unix socket Docker context before continuing")
+    return endpoint
 
 
 class Fixture:
@@ -60,9 +135,20 @@ class Fixture:
         }
         # Whitespace, quoting and a backslash distinguish real binding from SQL interpolation.
         self.passwords = {role: f"{marker} ' \\ end" for role, marker in self.markers.items()}
-        self.docker_checked = False
+        self.endpoint: str | None = None
+        self.approved_ca_sha256 = ""
         self.server_started = False
         self.log_ready = False
+
+    def docker_command(
+        self, args: list[str], env: dict[str, str] | None = None
+    ) -> tuple[list[str], dict[str, str]]:
+        if self.endpoint is None:
+            raise AssertionError("Docker endpoint must be verified before running the fixture")
+        environment = dict(os.environ) if env is None else dict(env)
+        environment.pop("DOCKER_CONTEXT", None)
+        environment.pop("DOCKER_HOST", None)
+        return ["docker", f"--host={self.endpoint}", *args], environment
 
     def run(
         self,
@@ -74,17 +160,10 @@ class Fixture:
         timeout: int = 30,
         refusal: str | None = None,
     ) -> str:
+        if argv[0] == "docker":
+            argv, env = self.docker_command(argv[1:], env)
         try:
-            result = subprocess.run(
-                argv,
-                input=sql,
-                env=env,
-                capture_output=True,
-                timeout=timeout,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
+            result = capture_command(label, argv, sql=sql, env=env, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise AssertionError(f"{label} timed out after {timeout} seconds") from None
         output = result.stdout + result.stderr
@@ -102,7 +181,7 @@ class Fixture:
                 result.returncode == 0,
                 f"{label} failed (exit {result.returncode}): {result.stderr[-600:].strip()}",
             )
-        return result.stdout.strip()
+        return result.stdout
 
     def container(self) -> list[str]:
         return [
@@ -121,7 +200,14 @@ class Fixture:
         return f"type=bind,src={source},dst={destination},readonly"
 
     def make_tls(self) -> None:
-        for name in ("approved", "wrong-ca", "missing-ca", "malformed-ca", "server"):
+        for name in (
+            "approved",
+            "alternate-ca",
+            "wrong-ca",
+            "missing-ca",
+            "malformed-ca",
+            "server",
+        ):
             path = self.private / name
             path.mkdir()
             path.chmod(0o755)
@@ -145,8 +231,15 @@ class Fixture:
                     str(self.private / name / "ca.pem"),
                 ],
             )
+            (self.private / f"{name}.key").chmod(0o600)
+        approved_ca = (self.private / "approved/ca.pem").read_bytes()
+        self.approved_ca_sha256 = hashlib.sha256(approved_ca).hexdigest()
+        (self.private / "alternate-ca/ca.pem").write_bytes(
+            approved_ca + (self.private / "wrong-ca/ca.pem").read_bytes()
+        )
         (self.private / "malformed-ca/ca.pem").write_text("invalid PEM\n", encoding="utf-8")
-        (self.private / "server.ext").write_text(f"subjectAltName=DNS:{HOST}\n", encoding="utf-8")
+        for name in ("approved", "alternate-ca", "wrong-ca", "malformed-ca"):
+            (self.private / name / "ca.pem").chmod(0o644)
         self.run(
             "Create disposable server request",
             [
@@ -164,35 +257,36 @@ class Fixture:
                 str(self.private / "server.csr"),
             ],
         )
-        self.run(
-            "Sign disposable PostgreSQL certificate",
-            [
-                "openssl",
-                "x509",
-                "-req",
-                "-days",
-                "1",
-                "-CAcreateserial",
-                "-in",
-                str(self.private / "server.csr"),
-                "-CA",
-                str(self.private / "approved/ca.pem"),
-                "-CAkey",
-                str(self.private / "approved.key"),
-                "-extfile",
-                str(self.private / "server.ext"),
-                "-out",
-                str(self.private / "server/server.crt"),
-            ],
-        )
-        # Docker bind mounts use the PostgreSQL image's UID. The mount directory
-        # has a private parent on the host. PostgreSQL uses a mode-0600 copy.
-        (self.private / "server/server.key").chmod(0o644)
+        (self.private / "server/server.key").chmod(0o600)
+        for hostname, certificate in ((HOST, "server/server.crt"), (WRONG_HOST, "wrong-host.crt")):
+            (self.private / "server.ext").write_text(
+                f"subjectAltName=DNS:{hostname}\n", encoding="utf-8"
+            )
+            self.run(
+                "Sign disposable PostgreSQL certificate",
+                [
+                    "openssl",
+                    "x509",
+                    "-req",
+                    "-days",
+                    "1",
+                    "-CAcreateserial",
+                    "-in",
+                    str(self.private / "server.csr"),
+                    "-CA",
+                    str(self.private / "approved/ca.pem"),
+                    "-CAkey",
+                    str(self.private / "approved.key"),
+                    "-extfile",
+                    str(self.private / "server.ext"),
+                    "-out",
+                    str(self.private / certificate),
+                ],
+            )
+            (self.private / certificate).chmod(0o644)
 
     def start(self) -> None:
-        with command_deadline(30):
-            verify_local_docker()
-        self.docker_checked = True
+        self.endpoint = local_docker_endpoint()
         for image in (self.postgres, self.migrator):
             observed = self.run(
                 "Inspect pinned fixture image",
@@ -205,7 +299,7 @@ class Fixture:
                     image,
                 ],
             )
-            require(observed == "linux/amd64", f"Stage {image} for Linux AMD64")
+            require(observed.strip() == "linux/amd64", f"Stage {image} for Linux AMD64")
         self.make_tls()
         self.run(
             "Create private Docker network",
@@ -235,7 +329,9 @@ class Fixture:
             .read_text(encoding="utf-8")
             .replace("10.244.0.0/16", subnet)
         )
-        (self.private / "server/pg_hba.conf").write_text(hba, encoding="utf-8")
+        hba_file = self.private / "server/pg_hba.conf"
+        hba_file.write_text(hba, encoding="utf-8")
+        hba_file.chmod(0o644)
         parameters = json.loads((PREPARATION / "postgresql-parameters.json").read_bytes())
         settings = [flag for key, value in parameters.items() for flag in ("-c", f"{key}={value}")]
         self.run(
@@ -243,6 +339,8 @@ class Fixture:
             [
                 *self.container(),
                 "--detach",
+                "--user",
+                "0:0",
                 "--name",
                 self.server,
                 "--network-alias",
@@ -270,10 +368,11 @@ class Fixture:
     def ready(self) -> None:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            result = subprocess.run(
+            argv, env = self.docker_command(
                 [
-                    "docker",
                     "exec",
+                    "--user",
+                    "postgres",
                     self.server,
                     "pg_isready",
                     "-q",
@@ -281,8 +380,13 @@ class Fixture:
                     "127.0.0.1",
                     "-U",
                     "postgres",
-                ],
-                capture_output=True,
+                ]
+            )
+            result = subprocess.run(
+                argv,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=5,
                 check=False,
             )
@@ -294,6 +398,10 @@ class Fixture:
             f"Fixture PostgreSQL was not ready within 30 seconds: {startup[-600:]}"
         )
 
+    def restart(self) -> None:
+        self.run("Restart seeded PostgreSQL", ["docker", "restart", "--time", "10", self.server])
+        self.ready()
+
     def dba(self, sql: str, *, db: str = "perfeng") -> str:
         return self.run(
             "Query disposable server over local peer",
@@ -301,13 +409,15 @@ class Fixture:
                 "docker",
                 "exec",
                 "--interactive",
+                "--user",
+                "postgres",
                 self.server,
                 *PSQL,
                 "-d",
                 db,
             ],
             sql=sql,
-        )
+        ).strip()
 
     def client(self, trust: str) -> list[str]:
         return [
@@ -363,7 +473,7 @@ class Fixture:
             sql=sql,
             env={**os.environ, **env},
             refusal=refusal,
-        )
+        ).strip()
 
     def inputs(self, stage: str, mode: str) -> dict[str, str]:
         names = {
@@ -389,9 +499,7 @@ class Fixture:
         refusal: str | None = None,
     ) -> None:
         env = {
-            "CHECKOUT_CA_SHA256": hashlib.sha256(
-                (self.private / "approved/ca.pem").read_bytes()
-            ).hexdigest(),
+            "CHECKOUT_CA_SHA256": self.approved_ca_sha256,
             **(self.inputs(stage, mode) if inputs is None else inputs),
         }
         self.run(
@@ -415,8 +523,21 @@ class Fixture:
             refusal=refusal,
         )
 
-    def migrate(self, mode: str, *, trust: str = "approved", refusal: str | None = None) -> bool:
-        invocation = migration_invocation(mode)
+    def migrate(
+        self,
+        mode: str,
+        *,
+        trust: str = "approved",
+        reviewed_ca_sha256: str | None = None,
+        refusal: str | None = None,
+    ) -> bool:
+        invocation = migration_invocation(
+            mode,
+            ca=self.private / trust / "ca.pem",
+            reviewed_ca_sha256=(
+                self.approved_ca_sha256 if reviewed_ca_sha256 is None else reviewed_ca_sha256
+            ),
+        )
         if invocation is None:
             return False
         env = {
@@ -448,6 +569,9 @@ SELECT jsonb_agg(to_jsonb(r) - 'rolpassword' ||
                                     'comment', shobj_description(oid, 'pg_authid'))
                  ORDER BY rolname)
 FROM pg_authid r WHERE rolname LIKE 'perfeng_%' OR rolname='postgres';
+SELECT jsonb_agg(to_jsonb(m) ORDER BY m.oid)
+FROM pg_auth_members m
+WHERE EXISTS (SELECT FROM pg_roles r WHERE r.oid IN (m.roleid, m.member) AND r.rolname LIKE 'perfeng_%');
 SELECT jsonb_agg(to_jsonb(d) || jsonb_build_object('comment', shobj_description(oid, 'pg_database'))
                  ORDER BY datname)
 FROM pg_database d WHERE datname IN ('perfeng','keycloak');
@@ -494,6 +618,8 @@ COMMIT;
             [
                 "docker",
                 "exec",
+                "--user",
+                "postgres",
                 self.server,
                 "/bin/sh",
                 "-ec",
@@ -533,8 +659,7 @@ COMMIT;
 
 def check_bootstrap(fixture: Fixture) -> None:
     fixture.bootstrap()
-    fixture.run("Restart seeded PostgreSQL", ["docker", "restart", "--time", "10", fixture.server])
-    fixture.ready()
+    fixture.restart()
     observed = fixture.dba(f"""
 SELECT datdba::regrole, rolcanlogin, rolcreatedb, rolcreaterole, rolsuper,
        (SELECT rolpassword IS NULL FROM pg_authid WHERE rolname='postgres')
@@ -612,6 +737,35 @@ def check_admission(fixture: Fixture) -> None:
             fixture.catalog() == retained, "The writer recheck changed conflicting retained state"
         )
         fixture.dba(remove)
+    for grant, revoke in (
+        ("GRANT pg_read_all_data TO {role};", "REVOKE pg_read_all_data FROM {role};"),
+        (
+            "GRANT CREATE ON DATABASE perfeng TO {role};",
+            "REVOKE CREATE ON DATABASE perfeng FROM {role};",
+        ),
+        (
+            "GRANT TEMP ON DATABASE perfeng TO {role};",
+            "REVOKE TEMP ON DATABASE perfeng FROM {role};",
+        ),
+        (
+            "GRANT CONNECT ON DATABASE perfeng TO {role} WITH GRANT OPTION;",
+            "REVOKE GRANT OPTION FOR CONNECT ON DATABASE perfeng FROM {role};",
+        ),
+        (
+            "REVOKE CONNECT ON DATABASE perfeng FROM {role};",
+            "GRANT CONNECT ON DATABASE perfeng TO {role};",
+        ),
+    ):
+        fixture.prepare("admission")
+        fixture.dba(grant.format(role=PROVISIONER))
+        retained = fixture.catalog()
+        fixture.prepare("admission", refusal="[CHECKOUT_DATABASE]")
+        for writer in ("keycloak", "control-roles"):
+            fixture.prepare(writer, refusal="[CHECKOUT_DATABASE]")
+        require(
+            fixture.catalog() == retained, "Provisioner authority refusal changed retained state"
+        )
+        fixture.dba(revoke.format(role=PROVISIONER))
     fixture.prepare("admission")
     require(fixture.catalog() == pristine, "First-install admission changed persistent state")
     print(
@@ -742,19 +896,69 @@ def check_quiescence(fixture: Fixture) -> None:
         active.result()
 
 
-def qualify_write_handoff(fixture: Fixture) -> None:
-    complete = fixture.inputs("keycloak", "first-install") | fixture.inputs(
-        "control-roles", "first-install"
-    )
+def check_incomplete_write_handoff(fixture: Fixture) -> None:
+    keycloak = fixture.inputs("keycloak", "first-install")
+    control_roles = fixture.inputs("control-roles", "first-install")
     pristine = fixture.catalog()
-    for missing in complete:
+    del control_roles["RUNTIME_PASSWORD"]
+    try:
+        provision_first_install(fixture.prepare, keycloak=keycloak, control_roles=control_roles)
+    except ValueError as error:
+        require("First-install handoff" in str(error), "Unexpected handoff failure")
+    else:
+        raise AssertionError("Ordered provisioning accepted a missing later-branch credential")
+    require(fixture.catalog() == pristine, "Refused write handoff changed persistent state")
+
+
+def check_native_migration_tls(fixture: Fixture) -> None:
+    fixture.prepare("migration-admission")
+    pristine = fixture.catalog()
+    certificate = fixture.private / "server/server.crt"
+    fixture.run(
+        "Verify alternate CA bundle trusts the pinned hostname",
+        [
+            "openssl",
+            "verify",
+            "-verify_hostname",
+            HOST,
+            "-CAfile",
+            str(fixture.private / "alternate-ca/ca.pem"),
+            str(certificate),
+        ],
+    )
+    for trust in ("alternate-ca", "wrong-ca", "missing-ca", "malformed-ca"):
         try:
-            check_write_inputs({name: value for name, value in complete.items() if name != missing})
-        except ValueError:
-            require(fixture.catalog() == pristine, "Refused write handoff changed persistent state")
+            fixture.migrate("first-install", trust=trust)
+        except ValueError as error:
+            require("[CHECKOUT_TRUST]" in str(error), "Unexpected migration CA failure")
         else:
-            raise AssertionError(f"Write handoff accepted missing {missing}")
-    check_write_inputs(complete)
+            raise AssertionError(f"Native migration accepted {trust} as reviewed trust")
+        require(fixture.catalog() == pristine, "Migration CA refusal changed retained state")
+
+    # A matching digest does not substitute for the native TLS chain check.
+    for trust in ("wrong-ca", "malformed-ca"):
+        digest = hashlib.sha256((fixture.private / trust / "ca.pem").read_bytes()).hexdigest()
+        fixture.migrate(
+            "first-install",
+            trust=trust,
+            reviewed_ca_sha256=digest,
+            refusal="Migration connection failed",
+        )
+        require(fixture.catalog() == pristine, "Native TLS refusal changed retained state")
+    approved_certificate = certificate.read_bytes()
+    try:
+        certificate.write_bytes((fixture.private / "wrong-host.crt").read_bytes())
+        fixture.restart()
+        fixture.psql("SELECT 1;", user=MIGRATION, refusal="does not match host name")
+        fixture.migrate("first-install", refusal="Migration connection failed")
+        require(fixture.catalog() == pristine, "Native hostname refusal changed retained state")
+    finally:
+        certificate.write_bytes(approved_certificate)
+        fixture.restart()
+    print(
+        "Native migration refused mismatched trust, invalid chains and a wrong server name.",
+        flush=True,
+    )
 
 
 def check_first_and_repeat(fixture: Fixture) -> None:
@@ -767,10 +971,12 @@ def check_first_and_repeat(fixture: Fixture) -> None:
         inputs.pop(missing)
         fixture.prepare(stage, inputs=inputs, refusal="[CHECKOUT_INPUT]")
         require(fixture.catalog() == pristine, "Missing write input changed persistent state")
-    qualify_write_handoff(fixture)
-    fixture.prepare("admission")
-    fixture.prepare("keycloak")
-    fixture.prepare("control-roles")
+    check_incomplete_write_handoff(fixture)
+    provision_first_install(
+        fixture.prepare,
+        keycloak=fixture.inputs("keycloak", "first-install"),
+        control_roles=fixture.inputs("control-roles", "first-install"),
+    )
     fixture.psql("SELECT 1;", user=KEYCLOAK, refusal="pg_hba.conf rejects connection")
     fixture.psql(
         "SELECT 1;", user=MIGRATION, db="keycloak", refusal="pg_hba.conf rejects connection"
@@ -786,8 +992,7 @@ def check_first_and_repeat(fixture: Fixture) -> None:
         refusal="permission denied for function create_login",
     )
     check_quiescence(fixture)
-    fixture.prepare("migration-admission")
-    fixture.migrate("first-install", trust="wrong-ca", refusal="Migration connection failed")
+    check_native_migration_tls(fixture)
     fixture.prepare("migration-admission")
     require(fixture.migrate("first-install"), "First install skipped the exact migrator")
     fixture.prepare("migration-admission", refusal="[CHECKOUT_DATABASE]")
@@ -817,7 +1022,9 @@ SELECT jsonb_agg(to_jsonb(p) ORDER BY p.oid) FROM pg_proc p JOIN pg_namespace n 
 """)
 
     success = snapshot()
-    require(not fixture.migrate("repeat"), "Repeat invoked the distroless migrator")
+    require(
+        not fixture.migrate("repeat", trust="missing-ca"), "Repeat invoked the distroless migrator"
+    )
     for stage in ("keycloak", "control-roles", "qualification", "runtime-grants"):
         fixture.prepare(stage, "repeat")
     fixture.prepare(
@@ -827,11 +1034,25 @@ SELECT jsonb_agg(to_jsonb(p) ORDER BY p.oid) FROM pg_proc p JOIN pg_namespace n 
         refusal="[CHECKOUT_INPUT]",
     )
     require(snapshot() == success, "Repeat changed credentials, catalog identity, ledger or grants")
-    fixture.dba("GRANT DELETE ON perfeng_control.runs TO perfeng_runtime;")
-    drift = snapshot()
-    fixture.prepare("runtime-grants", "repeat", refusal="[CHECKOUT_DATABASE]")
-    require(snapshot() == drift, "Repeat repaired drift or wrote grants")
-    fixture.dba("REVOKE DELETE ON perfeng_control.runs FROM perfeng_runtime;")
+    for introduce, restore in (
+        (
+            "GRANT DELETE ON perfeng_control.runs TO perfeng_runtime;",
+            "REVOKE DELETE ON perfeng_control.runs FROM perfeng_runtime;",
+        ),
+        (
+            "CREATE FUNCTION perfeng_control.bind_named_checkout() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+            "DROP FUNCTION perfeng_control.bind_named_checkout();",
+        ),
+        (
+            "GRANT USAGE ON SEQUENCE perfeng_control.service_access_audit_sequence_seq TO perfeng_runtime;",
+            "REVOKE USAGE ON SEQUENCE perfeng_control.service_access_audit_sequence_seq FROM perfeng_runtime;",
+        ),
+    ):
+        fixture.psql(introduce, user=MIGRATION)
+        drift = snapshot()
+        fixture.prepare("runtime-grants", "repeat", refusal="[CHECKOUT_DATABASE]")
+        require(snapshot() == drift, "Repeat repaired drift or wrote grants")
+        fixture.psql(restore, user=MIGRATION)
     fixture.dba(
         f"UPDATE {ledger} SET sha256=repeat('0',64) WHERE version='0030_named_checkout_admission.sql';"
     )
@@ -915,7 +1136,7 @@ def main() -> None:
             diagnostics: list[Exception] = []
             for needed, operation in (
                 (fixture.server_started, fixture.check_logs),
-                (fixture.docker_checked, fixture.cleanup),
+                (fixture.endpoint is not None, fixture.cleanup),
             ):
                 if needed:
                     try:
