@@ -129,6 +129,29 @@ class ControlPlaneReleaseTests(unittest.TestCase):
         self.assertIn("@sha256:", lock.image)
         self.assertEqual(lock.runtime_config_map, "perfeng-control-plane-runtime-" + "4" * 12)
 
+    def test_named_checkout_lock_selects_console_and_infrastructure(self) -> None:
+        self.value["schemaVersion"] = 2
+        self.value["console"] = {
+            "sourceRepository": "https://github.com/stanimirivanov/perfeng-console.git",
+            "sourceRevision": "6" * 40,
+            "image": "ghcr.io/stanimirivanov/perfeng-console@sha256:" + "7" * 64,
+            "configDigest": "sha256:" + "8" * 64,
+            "publicationRun": "https://github.com/stanimirivanov/perfeng-console/actions/runs/42/attempts/1",
+        }
+        self.value["infrastructure"] = {
+            "sourceRepository": "https://github.com/stanimirivanov/k8s-infrastructure.git",
+            "sourceRevision": "9" * 40,
+            "profile": "kind-perfeng-checkout",
+        }
+        lock = self.load()
+        assert lock.console is not None
+        self.assertEqual(lock.console.source_revision, "6" * 40)
+        assert lock.infrastructure is not None
+        self.assertEqual(lock.infrastructure.source_revision, "9" * 40)
+        self.value["console"]["image"] = "ghcr.io/stanimirivanov/perfeng-console:latest"
+        with self.assertRaisesRegex(ValueError, "Console image"):
+            self.load()
+
     def test_ci_checkouts_match_the_deployment_lock(self) -> None:
         root = Path(__file__).resolve().parents[1]
         lock = load_lock(root / "deployments/local-control-plane.json")

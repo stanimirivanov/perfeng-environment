@@ -2216,3 +2216,16 @@ non-secret stages. Do not relax cookie binding, signed nonce/subject, replay,
 explicit-CA or wire bounds to obtain PASS. The fixture still cleans up its owned
 container; a PASS remains NOT_ADMITTED for browser/session/shared-pilot serving.
 See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transaction-consumer).
+
+## Named checkout preview refusals
+
+- If the named checkout verifier cannot read the release revision, stage the
+  exact pinned Git objects and retry offline. In Packaging, fetch the reviewed
+  `qualification/checkout-384` ref, which contains both the deployment and
+  provenance commits. A missing Git object does not permit a substitute pin.
+- If the root renderer reports changed graph or lock bytes, use a clean
+  checkout at the exact reviewed Environment commit and compare its lock
+  SHA-256. A changed input needs a new review before live work.
+- Keep named checkout activation paused when a native preparation Job still
+  selects the previous image or a plaintext PostgreSQL connection. Verify
+  the expected TLS Job inputs and the exact migrator digest before resuming.

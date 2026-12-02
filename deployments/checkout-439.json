@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 2,
+  "controlPlane": {
+    "sourceRepository": "https://github.com/stanimirivanov/perfeng-control-plane.git",
+    "sourceRevision": "1d031b227fd3828f910406e42e50c7986a0023b5",
+    "image": "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7"
+  },
+  "deployment": {
+    "repository": "https://github.com/stanimirivanov/perfeng-k8s.git",
+    "revision": "8678185529e58226663d6d253b19c9423fed6e4e",
+    "chart": {
+      "path": "charts/control-plane",
+      "version": "0.5.0"
+    },
+    "runtimeBundle": {
+      "path": "bundles/local-kind-checkout/1.1.0",
+      "version": "1.1.0",
+      "contractsVersion": "registry",
+      "entryContractsVersions": [
+        "0.13.0"
+      ]
+    },
+    "runtimePackage": {
+      "path": "packages/runtime-inputs/local-kind-checkout-1.1.0",
+      "version": "1.1.0",
+      "provenanceRevision": "4bea55410b473524f842d55ba3944c484a935f39"
+    },
+    "runtimeResources": {
+      "runtimeConfigMap": "perfeng-control-plane-runtime-315a2eede8ff",
+      "registryConfigMap": "perfeng-runtime-registry-d6419600a209"
+    }
+  },
+  "infrastructure": {
+    "sourceRepository": "https://github.com/stanimirivanov/k8s-infrastructure.git",
+    "sourceRevision": "e0d3cfa938b0d408e149345185582f811c57ec90",
+    "profile": "kind-perfeng-checkout"
+  },
+  "console": {
+    "sourceRepository": "https://github.com/stanimirivanov/perfeng-console.git",
+    "sourceRevision": "b06f4a6f0e78eff696043b788b788d87344e3bdf",
+    "image": "ghcr.io/stanimirivanov/perfeng-console@sha256:e0b8fea288ae665da8b3e0aeefd699e5a6eb963b453b5e019b461dc3b66dd3e0",
+    "configDigest": "sha256:0c773125770f1b43098cff900f8db8e57394c3a4c8238f9b0adc58a7047332d6",
+    "publicationRun": "https://github.com/stanimirivanov/perfeng-console/actions/runs/46849993163/attempts/1"
+  }
+}
