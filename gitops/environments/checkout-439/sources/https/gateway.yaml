@@ -1,0 +1,96 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: perfeng-checkout-439
+  namespace: perf-platform
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: checkout-https
+      hostname: '*.checkout-439.test'
+      port: 18459
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: perfeng-checkout-439-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - kind: HTTPRoute
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: perfeng-checkout-439-issuer
+  namespace: perf-platform
+spec:
+  parentRefs:
+    - name: perfeng-checkout-439
+      sectionName: checkout-https
+  hostnames: [issuer.checkout-439.test]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /realms/checkout-439
+        - path:
+            type: PathPrefix
+            value: /resources
+      backendRefs:
+        - name: perfeng-checkout-439-keycloak
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: perfeng-checkout-439-api
+  namespace: perf-platform
+spec:
+  parentRefs:
+    - name: perfeng-checkout-439
+      sectionName: checkout-https
+  hostnames: [api.checkout-439.test]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/runs
+      backendRefs:
+        - name: control-plane
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: perfeng-checkout-439-console
+  namespace: perf-platform
+spec:
+  parentRefs:
+    - name: perfeng-checkout-439
+      sectionName: checkout-https
+  hostnames: [console.checkout-439.test]
+  rules:
+    - backendRefs:
+        - name: perfeng-checkout-439-console
+          port: 4310
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: perfeng-checkout-439-console
+  namespace: perf-platform
+spec:
+  targetRefs:
+    - group: ''
+      kind: Service
+      name: perfeng-checkout-439-console
+      sectionName: https
+  validation:
+    caCertificateRefs:
+      - group: ''
+        kind: ConfigMap
+        name: perfeng-checkout-439-console-backend-ca
+    hostname: console.checkout-439.test

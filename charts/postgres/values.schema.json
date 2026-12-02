@@ -9,6 +9,15 @@
       "pattern": "^postgres:17\\.[0-9]+-bookworm@sha256:[0-9a-f]{64}$"
     },
     "existingSecret": {"type": "string", "const": "perfeng-postgres-auth"},
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secretName", "accessConfigMap"],
+      "properties": {
+        "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "accessConfigMap": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}
+      }
+    },
     "storage": {
       "type": "object",
       "additionalProperties": false,

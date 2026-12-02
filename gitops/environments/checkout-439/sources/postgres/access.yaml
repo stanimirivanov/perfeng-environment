@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: perfeng-checkout-439-postgres-access
+  namespace: perf-platform
+immutable: true
+data:
+  pg_hba.conf: |
+    local     all       postgres                                   peer
+    local     all       all                                        reject
+    hostnossl all       all                       all              reject
+    hostssl   perfeng   postgres                  10.244.0.0/16   scram-sha-256
+    hostssl   perfeng   perfeng_migration         10.244.0.0/16   scram-sha-256
+    hostssl   perfeng   perfeng_runtime           10.244.0.0/16   scram-sha-256
+    hostssl   keycloak  perfeng_checkout_keycloak 10.244.0.0/16   scram-sha-256
+    hostssl   postgres  postgres                  127.0.0.1/32    scram-sha-256
+    hostssl   perfeng   postgres                  127.0.0.1/32    scram-sha-256
+    hostssl   perfeng   perfeng_service_admin     127.0.0.1/32    scram-sha-256
+    hostssl   perfeng   perfeng_evidence_reader   127.0.0.1/32    scram-sha-256
+    hostssl   all       all                       all              reject
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: perfeng-checkout-439-postgres-ingress
+  namespace: perf-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: postgres
+      app.kubernetes.io/name: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perfeng-control-plane
+              app.kubernetes.io/instance: control-plane
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perfeng-checkout-439-keycloak
+        - podSelector:
+            matchLabels:
+              perfeng.io/checkout-439-db-client: 'true'
+      ports:
+        - protocol: TCP
+          port: 5432

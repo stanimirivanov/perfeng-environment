@@ -1,0 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perfeng-checkout-439-console
+  namespace: perf-platform
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: perfeng-checkout-439-console
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: perfeng-checkout-439-console
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: perfeng-checkout-439-console-registry
+      nodeSelector:
+        workload: control-plane
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: console
+          image: ghcr.io/stanimirivanov/perfeng-console@sha256:e0b8fea288ae665da8b3e0aeefd699e5a6eb963b453b5e019b461dc3b66dd3e0
+          ports:
+            - name: https
+              containerPort: 4310
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: '1'
+              memory: 512Mi
+          env:
+            - name: PERFENG_CONSOLE_PROFILE
+              value: named
+            - name: PERFENG_CONSOLE_ORIGIN
+              value: https://console.checkout-439.test:18459
+            - name: PERFENG_ISSUER
+              value: https://issuer.checkout-439.test:18459/realms/checkout-439
+            - name: PERFENG_UPSTREAM_ORIGIN
+              value: https://api.checkout-439.test:18459
+            - name: PERFENG_ISSUER_CA_FILE
+              value: /run/perfeng-secrets/issuer-ca.pem
+            - name: PERFENG_UPSTREAM_CA_FILE
+              value: /run/perfeng-secrets/control-plane-ca.pem
+            - name: PERFENG_LOGIN_KEY_FILE
+              value: /run/perfeng-secrets/login.pem
+            - name: PERFENG_DELEGATE_KEY_FILE
+              value: /run/perfeng-secrets/delegate.pem
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 5
+          volumeMounts:
+            - name: named-inputs
+              mountPath: /run/perfeng-secrets
+              readOnly: true
+      volumes:
+        - name: named-inputs
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: perfeng-checkout-439-console-server-tls
+                  items:
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+              - secret:
+                  name: perfeng-checkout-439-console-login
+                  items:
+                    - key: private.pem
+                      path: login.pem
+              - secret:
+                  name: perfeng-checkout-439-console-delegate
+                  items:
+                    - key: private.pem
+                      path: delegate.pem
+              - configMap:
+                  name: perfeng-checkout-439-console-trust
+                  items:
+                    - key: issuer-ca.pem
+                      path: issuer-ca.pem
+                    - key: control-plane-ca.pem
+                      path: control-plane-ca.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perfeng-checkout-439-console
+  namespace: perf-platform
+spec:
+  selector:
+    app.kubernetes.io/name: perfeng-checkout-439-console
+  ports:
+    - name: https
+      port: 4310
+      targetPort: https
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: perfeng-checkout-439-console-ingress
+  namespace: perf-platform
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: perfeng-checkout-439-console
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports:
+            - port: '4310'
+              protocol: TCP
