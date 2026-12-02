@@ -85,6 +85,8 @@ jobs:
       - name: Run repository-local verification
         run: make verify
         working-directory: perfeng-environment
+        env:
+          PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT: "1"
       - name: Install checksum-verified Caddy for offline gateway adaptation
         shell: bash
         run: |
@@ -194,3 +196,51 @@ jobs:
       - run: uv sync --locked
       - name: Build and verify candidate without publishing or deploying
         run: uv run --locked --offline python scripts/native_target.py build --image "perfeng-native-search:ci-${{ github.sha }}" --revision "${{ github.sha }}" --execute
+
+  named-checkout-database:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Resolve verified preparation images
+        id: named-preparation-images
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          uv run --locked --offline python -m tests.integration.named_checkout_database --images > "$RUNNER_TEMP/named-preparation-images"
+      - name: Stage the exact database fixture images
+        id: stage-preparation-images
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t images < "$RUNNER_TEMP/named-preparation-images"
+          [[ ${#images[@]} == 2 && ${images[0]} =~ ^postgres:[a-z0-9.-]+@sha256:[a-f0-9]{64}$ ]]
+          [[ ${images[1]} =~ ^ghcr\.io/stanimirivanov/perfeng-control-plane@sha256:[a-f0-9]{64}$ ]]
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GITHUB_TOKEN" | timeout --kill-after=5s 30s docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in "${images[@]}"; do
+            timeout --kill-after=5s 120s docker pull --platform linux/amd64 "$image"
+          done
+      - name: Verify the named preparation Jobs against disposable PostgreSQL
+        id: named-preparation-database
+        shell: bash
+        run: |
+          set -euo pipefail
+          make named-checkout-database-check | tee -a "$GITHUB_STEP_SUMMARY"

@@ -15,6 +15,7 @@ help:
 	@echo "  make contracts-restore-check  Test cold restoration from retained signed assets"
 	@echo "  make contracts-update-check  Verify the signed benchmark schema update path"
 	@echo "  make contracts-tool-release-check  Verify materializer release boundaries"
+	@echo "  make named-checkout-database-check  Run the named preparation Jobs on disposable PostgreSQL"
 	@echo "  make keycloak-qualification  Run the opt-in disposable Keycloak identity fixture"
 	@echo "  make openbao-qualification  Qualify pinned OpenBao with synthetic identities"
 	@echo "  make argus-campaign-check  Verify offline shadow campaign aggregation"
@@ -165,3 +166,7 @@ endif
 keycloak-qualification:
 	$(UV_RUN) python -m unittest discover -s tests -p 'test_keycloak*.py' -v
 	$(UV_RUN) python -m scripts.keycloak_qualification --execute
+
+.PHONY: named-checkout-database-check
+named-checkout-database-check:
+	$(UV_RUN) python -m tests.integration.named_checkout_database

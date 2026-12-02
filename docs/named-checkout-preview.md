@@ -387,10 +387,15 @@ Verify all 498 bytes and SHA-256
 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`
 before syncing Control Plane.
 
-The deterministic named checkout tests exercise the offline render commands,
-lock and input refusal, and rendered PostgreSQL ingress selection. Disposable
-PostgreSQL verification covers first creation, exact repeat, and TLS and
-ownership refusals. [Native preparation review in #445]
+`make verify` checks the preparation guide's Bash syntax, executes its renderer
+against the exact Deployment Lock, and exercises target refusals against a
+synthetic loopback API when the pinned kubectl and GNU `timeout` are available.
+CI requires the loopback check. `make named-checkout-database-check` runs the
+rendered database Jobs and their TLS refusals with synthetic credentials and
+certificate trust on an internal Docker network. CI records the tested
+Environment commit, lock SHA-256 and exact database images in the job summary.
+See the [fixture prerequisites](development/harness.md#named-checkout-preparation-fixtures) and
+[Native preparation review in #445].
 
 The independent operator-book fixture qualification is tracked in #427. Link
 its passing evidence before starting the fresh install. [Operator-book evidence in #427]
