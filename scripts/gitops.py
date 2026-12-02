@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import subprocess
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +93,7 @@ NAMED_CHECKOUT = "checkout-439"
 NAMED_CHECKOUT_DIRECTORY = f"gitops/environments/{NAMED_CHECKOUT}"
 NAMED_CHECKOUT_PROJECT = f"perfeng-{NAMED_CHECKOUT}"
 NAMED_CHECKOUT_LOCK = f"deployments/{NAMED_CHECKOUT}.json"
+NAMED_CHECKOUT_LOCK_SHA256 = "3d794dfc4a23a64b03a3cb07b7de1025b70bafa70f53e62a56f2a7694c866a69"
 NAMED_CHECKOUT_INFRASTRUCTURE = f"deployments/{NAMED_CHECKOUT}-infrastructure.json"
 NAMED_CHECKOUT_TARGET = f"targets/{NAMED_CHECKOUT}.json"
 NAMED_CHECKOUT_NATIVE_REVISION = "d61a0724bbd682a790c49a80ed1392821ecdca6a"
@@ -979,12 +982,207 @@ CHECKOUT_EXECUTION_REGISTRY_ARGS = {
         "450de3e28fe4b61627d49e053549c94e7f0a6bb4dc3df8d53bbabe5474f02ed9",
     ],
 }
+NAMED_PREPARATION_DIRECTORY = f"{NAMED_CHECKOUT_DIRECTORY}/preparation"
+NAMED_PREPARATION_MAP = f"{NAMED_CHECKOUT_PROJECT}-preparation-v1"
+NAMED_POSTGRES_STEPS = {
+    "database-roles",
+    "migration",
+    "schema-qualification",
+    "runtime-grants",
+    "keycloak-database",
+}
+POSTGRES_HOST = "postgres.perf-platform.svc.cluster.local"
+POSTGRES_TRUST_DIR = "/etc/perfeng/postgres-trust"
+POSTGRES_CA = f"{POSTGRES_TRUST_DIR}/ca.pem"
 
 
-def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
+def named_preparation_source(root: Path, revision: str | None) -> Callable[[str], bytes]:
+    """Require the named deployment and load preparation sources from its reviewed commit."""
+    revision = string(revision, REVISION, "named checkout Environment revision")
+    checkout_root_application(root, revision, named_checkout=True)
+    if hashlib.sha256((root / NAMED_CHECKOUT_LOCK).read_bytes()).hexdigest() != (
+        NAMED_CHECKOUT_LOCK_SHA256
+    ):
+        raise ValueError("Named checkout requires the exact reviewed Deployment Lock SHA-256")
+    read = revision_reader(root, REPOSITORY_URL, revision)
+
+    def checked(path: str) -> bytes:
+        content = read(path)
+        if content != (root / path).read_bytes():
+            raise ValueError(f"Named checkout preparation differs from the reviewed commit: {path}")
+        return content
+
+    return checked
+
+
+def preparation_job(template: dict[str, Any], step: str) -> dict[str, Any]:
+    """Extract the literal native Job from its reviewed WorkflowTemplate."""
+    [entry] = template["spec"]["templates"]
+    resource = entry["resource"]
+    job = yaml.safe_load(resource["manifest"])
+    namespace = "perf-generators" if step == "execution-registry" else "perf-platform"
+    if (
+        resource.get("action") != "create"
+        or job.get("apiVersion") != "batch/v1"
+        or job.get("kind") != "Job"
+        or job["metadata"]["namespace"] != namespace
+        or "{{" in yaml.safe_dump(job["spec"])
+    ):
+        raise ValueError("Checkout preparation requires a literal native Job spec")
+    return job
+
+
+def postgres_secret(variable: str, secret: str, key: str) -> dict[str, Any]:
+    return {"name": variable, "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}}
+
+
+def named_postgres_job(
+    job: dict[str, Any], step: str, read: Callable[[str], bytes], image: str
+) -> None:
+    """Bind the named database Jobs to fixed, certificate-verified connections."""
+    template = job["spec"]["template"]
+    template["metadata"] = {"labels": {"perfeng.io/checkout-439-db-client": "true"}}
+    pod = template["spec"]
+    [container] = pod["containers"]
+    credentials = "perfeng-control-plane-database"
+    values = {"PGAPPNAME": f"{NAMED_CHECKOUT_PROJECT}-{step}", "PGREQUIREAUTH": "scram-sha-256"}
+    secrets = [postgres_secret("PGPASSWORD", credentials, "migration-password")]
+    container["volumeMounts"] = [
+        {"name": "postgres-trust", "mountPath": POSTGRES_TRUST_DIR, "readOnly": True}
+    ]
+    pod["volumes"] = [
+        {
+            "name": "postgres-trust",
+            "configMap": {
+                "name": f"{NAMED_CHECKOUT_PROJECT}-postgres-ca",
+                "items": [{"key": "ca.pem", "path": "ca.pem"}],
+            },
+        }
+    ]
+    if step == "migration":
+        container["image"] = image
+        # pgx reads PGPASSWORD separately from the literal connection URI.
+        values["PERFENG_DATABASE_URL"] = (
+            f"postgresql://perfeng_migration@{POSTGRES_HOST}:5432/perfeng"
+            f"?sslmode=verify-full&sslrootcert={POSTGRES_CA}&connect_timeout=10"
+        )
+    else:
+        bootstrap = step in {"keycloak-database", "database-roles"}
+        values.update(
+            PGHOST=POSTGRES_HOST,
+            PGPORT="5432",
+            PGDATABASE="perfeng",
+            PGUSER="postgres" if bootstrap else "perfeng_migration",
+            PGSSLMODE="verify-full",
+            PGSSLROOTCERT=POSTGRES_CA,
+            PGGSSENCMODE="disable",
+            PGSSLMINPROTOCOLVERSION="TLSv1.2",
+            PGCONNECT_TIMEOUT="10",
+        )
+        container["command"] = ["/bin/sh", "-eu", "-c"]
+        if bootstrap:
+            secrets = [postgres_secret("PGPASSWORD", "perfeng-postgres-auth", "password")]
+            if step == "keycloak-database":
+                secrets.append(
+                    postgres_secret(
+                        "KEYCLOAK_PASSWORD", f"{NAMED_CHECKOUT_PROJECT}-keycloak-db", "password"
+                    )
+                )
+            else:
+                secrets.extend(
+                    postgres_secret(f"{role.upper()}_PASSWORD", credentials, f"{role}-password")
+                    for role in ("migration", "runtime")
+                )
+            container["args"] = [read(f"{NAMED_PREPARATION_DIRECTORY}/{step}.sh").decode("utf-8")]
+            container["securityContext"] = {
+                "allowPrivilegeEscalation": False,
+                "readOnlyRootFilesystem": True,
+                "capabilities": {"drop": ["ALL"]},
+            }
+            pod["securityContext"] = {
+                "runAsNonRoot": True,
+                "runAsUser": 999,
+                "runAsGroup": 999,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            }
+        else:
+            filename = f"{step}.sql"
+            read(f"{NAMED_PREPARATION_DIRECTORY}/{filename}")
+            pod["volumes"].append(preparation_input_volume("sql", filename))
+            container["volumeMounts"].append({"name": "sql", "mountPath": "/sql", "readOnly": True})
+            if step == "schema-qualification":
+                values["PGOPTIONS"] = "-c default_transaction_read_only=on"
+            container["args"] = [
+                f'if [ -n "${{PGPASSWORD:-}}" ] && '
+                f"psql -X -w -qAt -v ON_ERROR_STOP=1 -f /sql/{filename} >/dev/null 2>&1; then\n"
+                f"    echo 'Named checkout {step} verified with TLS.'\n"
+                "else\n"
+                f"    echo '[{step.upper()}] Failed. Check TLS, migration ledger and ownership privately.' >&2\n"
+                "    exit 1\n"
+                "fi\n"
+            ]
+    container["env"] = [{"name": key, "value": value} for key, value in values.items()] + secrets
+
+
+def preparation_input_volume(name: str, filename: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "configMap": {
+            "name": NAMED_PREPARATION_MAP,
+            "items": [{"key": filename, "path": filename}],
+        },
+    }
+
+
+def named_preparation_map(
+    read: Callable[[str], bytes], revision: str | None, release: DeploymentLock
+) -> str:
+    data = {
+        name: read(f"{NAMED_PREPARATION_DIRECTORY}/{name}").decode("utf-8")
+        for name in ("schema-qualification.sql", "runtime-grants.sql")
+    }
+    data["bucket.sh"] = read("gitops/release-workflows/scripts/bucket.sh").decode("utf-8")
+    return yaml.safe_dump(
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": NAMED_PREPARATION_MAP,
+                "namespace": "perf-platform",
+                "labels": {
+                    "app.kubernetes.io/managed-by": OWNER,
+                    "perfeng.io/environment": NAMED_CHECKOUT,
+                },
+                "annotations": {
+                    "perfeng.io/environment-revision": revision,
+                    "perfeng.io/deployment-lock-sha256": NAMED_CHECKOUT_LOCK_SHA256,
+                    "perfeng.io/source-revision": release.source_revision,
+                    "perfeng.io/selected-image": release.image,
+                },
+            },
+            "immutable": True,
+            "data": data,
+        },
+        sort_keys=False,
+    )
+
+
+def render_checkout_preparation(
+    step: str,
+    root: Path = cluster.ROOT,
+    *,
+    named_checkout: bool = False,
+    revision: str | None = None,
+) -> str:
     """Render one reviewed native Job or its existing immutable input maps."""
-    directory = root / "gitops/release-workflows"
+    shared = "gitops/release-workflows"
+    directory = root / shared
+    read = named_preparation_source(root, revision) if named_checkout else None
+    if not named_checkout and (revision is not None or step == "keycloak-database"):
+        raise ValueError("A revision and the Keycloak database step require --named-checkout")
     if step == "configmaps":
+        if read:
+            return named_preparation_map(read, revision, load_lock(root / NAMED_CHECKOUT_LOCK))
         try:
             rendered = subprocess.run(
                 ["kubectl", "kustomize", str(directory)],
@@ -1019,18 +1217,18 @@ def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
             raise ValueError("Checkout preparation input maps differ from the reviewed selection")
         return yaml.safe_dump_all(objects, sort_keys=False)
 
-    [template] = load_yaml(directory / CHECKOUT_PREPARATION_JOBS[step])["spec"]["templates"]
-    resource = template["resource"]
-    job = yaml.safe_load(resource["manifest"])
-    namespace = "perf-generators" if step == "execution-registry" else "perf-platform"
-    if (
-        resource.get("action") != "create"
-        or job.get("apiVersion") != "batch/v1"
-        or job.get("kind") != "Job"
-        or job["metadata"]["namespace"] != namespace
-        or "{{" in yaml.safe_dump(job["spec"])
-    ):
-        raise ValueError("Checkout preparation requires a literal native Job spec")
+    filename = CHECKOUT_PREPARATION_JOBS["database-roles" if step == "keycloak-database" else step]
+    template = (
+        yaml.safe_load(read(f"{shared}/{filename}")) if read else load_yaml(directory / filename)
+    )
+    job = preparation_job(template, step)
+    if read and step in NAMED_POSTGRES_STEPS:
+        named_postgres_job(job, step, read, load_lock(root / NAMED_CHECKOUT_LOCK).image)
+    if read and step == "bucket":
+        read(f"{shared}/scripts/bucket.sh")
+        job["spec"]["template"]["spec"]["volumes"] = [
+            preparation_input_volume("release-scripts", "bucket.sh")
+        ]
     job_slug = step
     if step == "execution-registry":
         # Select the two reviewed checkout images from the shared registry check.
@@ -1043,14 +1241,21 @@ def render_checkout_preparation(step: str, root: Path = cluster.ROOT) -> str:
             raise ValueError("Checkout registry check requires the selected k6 and Analysis images")
         job_slug = "execution-registry-v1"
     # The operator records the actual Job and Pod UIDs after each create.
+    prefix = NAMED_CHECKOUT_PROJECT if named_checkout else "perfeng-checkout"
     job["metadata"] = {
-        "generateName": f"perfeng-checkout-{job_slug}-",
-        "namespace": namespace,
+        "generateName": f"{prefix}-{job_slug}-",
+        "namespace": job["metadata"]["namespace"],
         "labels": {
             "app.kubernetes.io/managed-by": OWNER,
             "perfeng.io/purpose": "checkout-first-install",
         },
     }
+    if named_checkout:
+        job["metadata"]["labels"]["perfeng.io/environment"] = NAMED_CHECKOUT
+        job["metadata"]["annotations"] = {
+            "perfeng.io/environment-revision": revision,
+            "perfeng.io/deployment-lock-sha256": NAMED_CHECKOUT_LOCK_SHA256,
+        }
     return yaml.safe_dump(job, sort_keys=False)
 
 
@@ -1061,14 +1266,19 @@ def main() -> int:
     )
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--revision")
-    parser.add_argument("--step", choices=("configmaps", *CHECKOUT_PREPARATION_JOBS))
     parser.add_argument(
-        "--named-checkout", action="store_true", help="Render the #439 offline root"
+        "--step", choices=("configmaps", *CHECKOUT_PREPARATION_JOBS, "keycloak-database")
+    )
+    parser.add_argument(
+        "--named-checkout", action="store_true", help="Use the reviewed #439 checkout selection"
     )
     args = parser.parse_args()
     try:
-        if args.named_checkout and args.action != "render-checkout-root":
-            raise ValueError("--named-checkout is for offline checkout root rendering only")
+        if args.named_checkout and args.action not in {
+            "render-checkout-root",
+            "render-checkout-preparation",
+        }:
+            raise ValueError("--named-checkout is for offline checkout rendering only")
         if args.action == "render-checkout-root":
             if args.execute or not args.revision or args.step:
                 raise ValueError("Checkout root render requires --revision and is offline")
@@ -1082,9 +1292,17 @@ def main() -> int:
                 end="",
             )
         elif args.action == "render-checkout-preparation":
-            if args.execute or not args.step or args.revision:
-                raise ValueError("Specify --step for offline preparation rendering")
-            print(render_checkout_preparation(args.step), end="")
+            if args.execute or not args.step or bool(args.revision) != args.named_checkout:
+                raise ValueError("Specify --step and, for named preparation, --revision")
+            print(
+                render_checkout_preparation(
+                    args.step,
+                    cluster.ROOT,
+                    named_checkout=args.named_checkout,
+                    revision=args.revision,
+                ),
+                end="",
+            )
         elif args.revision or args.step:
             raise ValueError("--revision and --step are for checkout rendering only")
         elif args.action == "validate":
