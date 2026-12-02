@@ -2269,3 +2269,10 @@ See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transact
   non-secret evidence recorded in the job summary. If log capture or cleanup
   fails during a test failure, read the original failure and its finalization
   notes. [Fixture prerequisites](development/harness.md#named-checkout-preparation-fixtures)
+
+- For the CloudNativePG candidate, `CHECKOUT_TRUST` identifies a missing or
+  different public CA input. `CHECKOUT_INPUT` identifies a missing or
+  unexpected stage credential. `CHECKOUT_DATABASE` identifies refusal by the
+  named stage. Preserve a role-only Keycloak result or closed database for the
+  DBA to review. A new session cannot resume the guarded database handoff.
+  [Candidate fixture and recovery](cloudnativepg-checkout-database-fixture.md)

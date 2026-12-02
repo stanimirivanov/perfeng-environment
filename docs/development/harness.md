@@ -317,6 +317,11 @@ manual dispatch. It uses the job's package-read token only to stage the exact
 images, and its summary records the tested commit, lock and both image digests.
 See [fixture diagnostics](../troubleshooting.md#named-checkout-fixture-refusals).
 
+The separate [CloudNativePG checkout database fixture](../cloudnativepg-checkout-database-fixture.md)
+runs the restricted candidate stages on pinned disposable PostgreSQL. It
+requires staging the two candidate images and passing the explicit
+`--execute` flag.
+
 ## Extending the harness
 
 Integration behavior needs actual disposable acceptance before PR handoff when

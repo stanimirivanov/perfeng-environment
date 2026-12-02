@@ -24,6 +24,7 @@ For supported contract distribution and the deferred registry track, see the
 | Callable script or module route | [Command route review](development/harness.md#reviewing-command-routes) | [ADR 0077](adr/0077-separate-harness-execution-from-command-route-review.md), offline harness |
 | Build, CI, repository policy, dependency, or local setup | [Harness guide](development/harness.md), [dependency policy](development/dependency-policy.md) | [Engineering standards](development/engineering-standards.md), `make verify` |
 | Workspace composition or sibling checkouts | [Joint development](joint-development.md), [repository README](../README.md) | `scripts/workspace.py`, `workspace.json` |
+| CloudNativePG checkout database preparation | [CloudNativePG database fixture](cloudnativepg-checkout-database-fixture.md) | Pinned server and client, guarded first install, exact migrator and read-only repeat |
 | Local Kubernetes substrate or Argo CD bootstrap | [Local infrastructure release](local-infrastructure-release.md), [local Kubernetes](local-kubernetes.md) | [ADR index](adr/README.md), specialized release-selection checks |
 | New kind selection for the retained checkout operator passes | [Retained checkout selection preparation](retained-checkout-selection.md) | Reference locks, checkout-only package gate, owner handoff and retention through #408 |
 | Checkout-only fresh install and disposable rehearsal handoff | [Prepare checkout](checkout-fresh-install.md) | Offline selection, native preparation Jobs and the manual Control Plane gate |
