@@ -1,0 +1,34 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: perfeng-checkout-439-postgres
+  namespace: argocd
+  labels:
+    app.kubernetes.io/managed-by: perfeng-environment
+    perfeng.io/environment: checkout-439
+    perfeng.io/workload: postgres
+spec:
+  project: perfeng-checkout-439
+  sources:
+  - repoURL: https://github.com/stanimirivanov/perfeng-environment.git
+    targetRevision: d61a0724bbd682a790c49a80ed1392821ecdca6a
+    path: charts/postgres
+    helm:
+      releaseName: postgres
+      valuesObject:
+        tls:
+          secretName: perfeng-checkout-439-postgres-server-tls
+          accessConfigMap: perfeng-checkout-439-postgres-access
+  - repoURL: https://github.com/stanimirivanov/perfeng-environment.git
+    targetRevision: d61a0724bbd682a790c49a80ed1392821ecdca6a
+    path: gitops/environments/checkout-439/sources/postgres
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: perf-platform
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=false

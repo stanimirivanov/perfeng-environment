@@ -36,6 +36,7 @@ if __package__:
         revision_reader,
         string,
     )
+    from .workspace import unique_object
 else:
     import benchmark_authority
     import cluster
@@ -57,6 +58,7 @@ else:
         revision_reader,
         string,
     )
+    from workspace import unique_object
 
 NAMESPACE = "argocd"
 OWNER = "perfeng-environment"
@@ -85,6 +87,19 @@ CONTROL_PLANE_REGISTRY_ITEMS = [
 CHECKOUT_DIRECTORY = "gitops/environments/local-checkout"
 CHECKOUT_PROJECT = "perfeng-local-checkout"
 CHECKOUT_ROOT = f"{CHECKOUT_PROJECT}-root"
+NAMED_CHECKOUT = "checkout-439"
+NAMED_CHECKOUT_DIRECTORY = f"gitops/environments/{NAMED_CHECKOUT}"
+NAMED_CHECKOUT_PROJECT = f"perfeng-{NAMED_CHECKOUT}"
+NAMED_CHECKOUT_LOCK = f"deployments/{NAMED_CHECKOUT}.json"
+NAMED_CHECKOUT_INFRASTRUCTURE = f"deployments/{NAMED_CHECKOUT}-infrastructure.json"
+NAMED_CHECKOUT_TARGET = f"targets/{NAMED_CHECKOUT}.json"
+NAMED_CHECKOUT_NATIVE_REVISION = "d61a0724bbd682a790c49a80ed1392821ecdca6a"
+NAMED_CHECKOUT_NATIVE = {
+    "postgres": "access.yaml",
+    "keycloak": "issuer.yaml",
+    "https": "gateway.yaml",
+    "console": "console.yaml",
+}
 CHECKOUT_FOUNDATION_REVISION = "8a61a8e02733dc90214bc94eca9de36f7862a3ae"
 CHECKOUT_FOUNDATION = {
     "postgres": "perf-platform",
@@ -135,14 +150,25 @@ def load_yaml(path: Path) -> dict[str, Any]:
 
 
 def validate_control_plane_application(
-    application: dict[str, Any], release: DeploymentLock, *, checkout: bool = False
+    application: dict[str, Any],
+    release: DeploymentLock,
+    *,
+    checkout: bool = False,
+    named_checkout: bool = False,
 ) -> None:
     """Require the control-plane child to match the reviewed deployment lock."""
     project = CHECKOUT_PROJECT if checkout else "perfeng-local"
     environment = "local-checkout" if checkout else "local"
+    trust = {}
+    if named_checkout:
+        project, environment = NAMED_CHECKOUT_PROJECT, NAMED_CHECKOUT
+        trust = {
+            "namedCheckoutSecret": f"{project}-named-admission",
+            "postgresTrustConfigMap": f"{project}-postgres-ca",
+        }
     items = (
         [{"key": path.replace("/", "--"), "path": path} for path in CHECKOUT_REGISTRY_PATHS]
-        if checkout
+        if checkout or named_checkout
         else CONTROL_PLANE_REGISTRY_ITEMS
     )
     metadata = application.get("metadata", {})
@@ -179,6 +205,7 @@ def validate_control_plane_application(
                         "authenticationSecret": "perfeng-control-plane-authentication",
                         "registryConfigMap": release.registry_config_map,
                         "registryItems": items,
+                        **trust,
                     },
                 },
             },
@@ -421,9 +448,9 @@ def checkout_destination(namespace: str) -> dict[str, str]:
     return {"server": CLUSTER_SERVER, "namespace": namespace}
 
 
-def checkout_sync_policy(*, self_heal: bool) -> dict[str, Any]:
+def checkout_sync_policy(*, self_heal: bool, enabled: bool = True) -> dict[str, Any]:
     return {
-        "automated": {"enabled": True, "prune": False, "selfHeal": self_heal},
+        "automated": {"enabled": enabled, "prune": False, "selfHeal": self_heal},
         "syncOptions": ["CreateNamespace=false"],
     }
 
@@ -508,30 +535,274 @@ def validate_checkout_configuration(root: Path) -> dict[str, dict[str, Any]]:
     return children
 
 
-def checkout_root_application(root: Path, revision: str) -> dict[str, Any]:
+def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
+    """Check the named checkout Application graph and list its reviewed inputs."""
+    release = load_lock(root / NAMED_CHECKOUT_LOCK)
+    if not release.console or not release.infrastructure:
+        raise ValueError(
+            "Named checkout requires Console and Infrastructure in the Deployment Lock"
+        )
+    directory = NAMED_CHECKOUT_DIRECTORY
+    named = NAMED_CHECKOUT_PROJECT
+    labels = {"app.kubernetes.io/managed-by": OWNER, "perfeng.io/environment": NAMED_CHECKOUT}
+    target = json.loads((root / NAMED_CHECKOUT_TARGET).read_bytes())
+    provider = json.loads((root / NAMED_CHECKOUT_INFRASTRUCTURE).read_bytes())
+    if target != {
+        "profile": release.infrastructure.profile,
+        "clusterName": named,
+        "disposable": True,
+        "providerPin": NAMED_CHECKOUT_INFRASTRUCTURE,
+        "httpsPort": 18459,
+    } or provider != {
+        "schemaVersion": 1,
+        "source": {
+            "repository": REPOSITORY_PREFIX + "/k8s-infrastructure.git",
+            "revision": release.infrastructure.source_revision,
+        },
+    }:
+        raise ValueError(
+            "Named checkout target differs from the disposable Infrastructure selection"
+        )
+
+    resources = ["namespaces.yaml", "project.yaml"]
+    paths = [NAMED_CHECKOUT_LOCK, NAMED_CHECKOUT_INFRASTRUCTURE, NAMED_CHECKOUT_TARGET]
+    directory_path = root / directory
+    namespaces = yaml.safe_load_all(
+        (directory_path / "namespaces.yaml").read_text(encoding="utf-8")
+    )
+    wave = {"argocd.argoproj.io/sync-wave": "-1"}
+    if sorted(namespaces, key=lambda namespace: namespace["metadata"]["name"]) != [
+        {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": name, "labels": labels, "annotations": wave},
+        }
+        for name in sorted(CHECKOUT_NAMESPACES)
+    ]:
+        raise ValueError("Invalid named checkout namespaces")
+    resource_types = {
+        **CHECKOUT_RESOURCE_TYPES,
+        "networking.k8s.io": ("NetworkPolicy",),
+        "cilium.io": ("CiliumNetworkPolicy",),
+        "gateway.networking.k8s.io": ("Gateway", "HTTPRoute", "BackendTLSPolicy"),
+    }
+    if load_yaml(directory_path / "project.yaml") != {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "AppProject",
+        "metadata": {"name": named, "namespace": NAMESPACE, "labels": labels, "annotations": wave},
+        "spec": {
+            "description": "Disposable named-user checkout demo",
+            "sourceRepos": [REPOSITORY_URL, DEPLOYMENT_REPOSITORY],
+            "destinations": [checkout_destination(name) for name in CHECKOUT_NAMESPACES],
+            "namespaceResourceWhitelist": [
+                {"group": group, "kind": kind}
+                for group, kinds in resource_types.items()
+                for kind in kinds
+            ],
+        },
+    }:
+        raise ValueError("Invalid named checkout AppProject")
+
+    roots = {"seaweedfs": "perf-platform", "sample-sut": "perf-sut"}
+    destinations = {**roots, **dict.fromkeys(NAMED_CHECKOUT_NATIVE, "perf-platform")}
+    for workload, namespace in destinations.items():
+        filename = f"{workload}-application.yaml"
+        resources.append(filename)
+        application = load_yaml(directory_path / filename)
+        spec = application.get("spec")
+        if (
+            application.get("apiVersion") != "argoproj.io/v1alpha1"
+            or application.get("kind") != "Application"
+            or application.get("metadata")
+            != {
+                "name": f"{named}-{workload}",
+                "namespace": NAMESPACE,
+                "labels": {**labels, "perfeng.io/workload": workload},
+            }
+            or not isinstance(spec, dict)
+            or spec.get("project") != named
+            or spec.get("destination") != checkout_destination(namespace)
+            or spec.get("syncPolicy") != checkout_sync_policy(self_heal=False, enabled=False)
+        ):
+            raise ValueError(f"Invalid named checkout Application {workload}")
+        if workload in roots:
+            expected = {
+                "repoURL": REPOSITORY_URL,
+                "targetRevision": CHECKOUT_FOUNDATION_REVISION,
+                "path": f"charts/{workload}",
+                "helm": {"releaseName": workload},
+            }
+            if spec != {
+                "project": named,
+                "destination": spec["destination"],
+                "syncPolicy": spec["syncPolicy"],
+                "source": expected,
+            }:
+                raise ValueError(f"Invalid named checkout foundation source {workload}")
+            continue
+        source_key = "sources" if workload == "postgres" else "source"
+        if set(spec) != {"project", "destination", "syncPolicy", source_key}:
+            raise ValueError(f"Invalid named checkout Application fields for {workload}")
+        source_path = f"{directory}/sources/{workload}"
+        pin = {"repoURL": REPOSITORY_URL, "targetRevision": NAMED_CHECKOUT_NATIVE_REVISION}
+        source = {**pin, "path": source_path}
+        if workload == "postgres":
+            if spec["sources"] != [
+                {
+                    **pin,
+                    "path": "charts/postgres",
+                    "helm": {
+                        "releaseName": "postgres",
+                        "valuesObject": {
+                            "tls": {
+                                "secretName": f"{named}-postgres-server-tls",
+                                "accessConfigMap": f"{named}-postgres-access",
+                            },
+                        },
+                    },
+                },
+                source,
+            ]:
+                raise ValueError("Invalid named checkout PostgreSQL TLS source")
+        else:
+            actual_source = spec["source"]
+            if workload == "console" and isinstance(actual_source, dict):
+                actual_source = actual_source.copy()
+                validate_named_console_mount_patch(actual_source.pop("kustomize", None))
+            if actual_source != source:
+                raise ValueError(f"Invalid named checkout native source {workload}")
+        source_file = NAMED_CHECKOUT_NATIVE[workload]
+        kustomization: dict[str, Any] = {
+            "apiVersion": "kustomize.config.k8s.io/v1beta1",
+            "kind": "Kustomization",
+            "resources": [source_file],
+        }
+        if workload != "console":
+            kustomization["namespace"] = "perf-platform"
+        if load_yaml(root / source_path / "kustomization.yaml") != kustomization:
+            raise ValueError(f"Invalid named checkout native resource list for {workload}")
+        read = revision_reader(root, REPOSITORY_URL, NAMED_CHECKOUT_NATIVE_REVISION)
+        for path in (f"{source_path}/kustomization.yaml", f"{source_path}/{source_file}"):
+            if read(path) != (root / path).read_bytes():
+                raise ValueError(
+                    f"Named checkout {workload} source differs from its pinned revision"
+                )
+            paths.append(path)
+
+    console_yaml = (directory_path / "sources/console/console.yaml").read_text(encoding="utf-8")
+    deployments = [
+        doc
+        for doc in yaml.safe_load_all(console_yaml)
+        if isinstance(doc, dict) and doc.get("kind") == "Deployment"
+    ]
+    if len(deployments) != 1:
+        raise ValueError("Invalid named checkout Console Deployment")
+    try:
+        containers = deployments[0]["spec"]["template"]["spec"]["containers"]
+    except (KeyError, TypeError) as error:
+        raise ValueError("Invalid named checkout Console Deployment pod spec") from error
+    if (
+        not isinstance(containers, list)
+        or len(containers) != 1
+        or not isinstance(containers[0], dict)
+        or containers[0].get("name") != "console"
+    ):
+        raise ValueError("Invalid named checkout Console Deployment container")
+    if containers[0].get("image") != release.console.image:
+        raise ValueError("Console Deployment image differs from the named checkout Deployment Lock")
+    resources.append("control-plane-application.yaml")
+    validate_control_plane_application(
+        load_yaml(directory_path / "control-plane-application.yaml"), release, named_checkout=True
+    )
+    graph = load_yaml(directory_path / "kustomization.yaml")
+    if graph != {
+        "apiVersion": "kustomize.config.k8s.io/v1beta1",
+        "kind": "Kustomization",
+        "resources": graph["resources"],
+    } or sorted(graph["resources"]) != sorted(resources):
+        raise ValueError("Invalid named checkout Kustomize graph")
+    return (*paths, *(f"{directory}/{name}" for name in ("kustomization.yaml", *resources)))
+
+
+def validate_named_console_mount_patch(kustomize: Any) -> None:
+    """Require the Console image to receive regular files from the projected volume."""
+    message = "Invalid named checkout Console file mount patch"
+    try:
+        patch = kustomize["patches"][0]["patch"]
+        if not isinstance(patch, str):
+            raise TypeError
+        operations = json.loads(patch, object_pairs_hook=unique_object)
+    except (IndexError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(message) from error
+
+    target = {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment",
+        "name": f"{NAMED_CHECKOUT_PROJECT}-console",
+        "namespace": "perf-platform",
+    }
+    files = (
+        "tls.crt",
+        "tls.key",
+        "login.pem",
+        "delegate.pem",
+        "issuer-ca.pem",
+        "control-plane-ca.pem",
+    )
+    expected_operations = [
+        {
+            "op": "replace",
+            "path": "/spec/template/spec/containers/0/volumeMounts",
+            "value": [
+                {
+                    "name": "named-inputs",
+                    "mountPath": f"/run/perfeng-secrets/{filename}",
+                    "subPath": filename,
+                    "readOnly": True,
+                }
+                for filename in files
+            ],
+        }
+    ]
+    if kustomize != {"patches": [{"target": target, "patch": patch}]} or json.dumps(
+        operations, sort_keys=True
+    ) != json.dumps(expected_operations, sort_keys=True):
+        raise ValueError(message)
+
+
+def checkout_root_application(
+    root: Path, revision: str, *, named_checkout: bool = False
+) -> dict[str, Any]:
     """Render a root tied to the approved commit containing the reviewed checkout graph."""
     revision = string(revision, REVISION, "checkout Environment revision")
-    validate_checkout_configuration(root)
+    directory = CHECKOUT_DIRECTORY
+    root_name = CHECKOUT_ROOT
+    labels = checkout_labels()
+    if named_checkout:
+        paths = validate_named_checkout_graph(root)
+        directory = NAMED_CHECKOUT_DIRECTORY
+        root_name = f"{NAMED_CHECKOUT_PROJECT}-root"
+        labels["perfeng.io/environment"] = NAMED_CHECKOUT
+    else:
+        validate_checkout_configuration(root)
+        paths = (
+            CHECKOUT_LOCK,
+            *(f"{directory}/{name}" for name in ("kustomization.yaml", *CHECKOUT_RESOURCES)),
+        )
     read = revision_reader(root, REPOSITORY_URL, revision)
-    for path in (
-        CHECKOUT_LOCK,
-        *(f"{CHECKOUT_DIRECTORY}/{name}" for name in ("kustomization.yaml", *CHECKOUT_RESOURCES)),
-    ):
+    for path in paths:
         if read(path) != (root / path).read_bytes():
             raise ValueError("Checkout graph or lock differs from the reviewed Environment commit")
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Application",
-        "metadata": {"name": CHECKOUT_ROOT, "namespace": NAMESPACE, "labels": checkout_labels()},
+        "metadata": {"name": root_name, "namespace": NAMESPACE, "labels": labels},
         "spec": {
             "project": "default",
-            "source": {
-                "repoURL": REPOSITORY_URL,
-                "targetRevision": revision,
-                "path": CHECKOUT_DIRECTORY,
-            },
+            "source": {"repoURL": REPOSITORY_URL, "targetRevision": revision, "path": directory},
             "destination": checkout_destination(NAMESPACE),
-            "syncPolicy": checkout_sync_policy(self_heal=False),
+            "syncPolicy": checkout_sync_policy(self_heal=False, enabled=not named_checkout),
         },
     }
 
@@ -791,14 +1062,22 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--revision")
     parser.add_argument("--step", choices=("configmaps", *CHECKOUT_PREPARATION_JOBS))
+    parser.add_argument(
+        "--named-checkout", action="store_true", help="Render the #439 offline root"
+    )
     args = parser.parse_args()
     try:
+        if args.named_checkout and args.action != "render-checkout-root":
+            raise ValueError("--named-checkout is for offline checkout root rendering only")
         if args.action == "render-checkout-root":
             if args.execute or not args.revision or args.step:
                 raise ValueError("Checkout root render requires --revision and is offline")
             print(
                 yaml.safe_dump(
-                    checkout_root_application(cluster.ROOT, args.revision), sort_keys=False
+                    checkout_root_application(
+                        cluster.ROOT, args.revision, named_checkout=args.named_checkout
+                    ),
+                    sort_keys=False,
                 ),
                 end="",
             )

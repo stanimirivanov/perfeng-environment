@@ -389,7 +389,7 @@ definition = "sha256:9a51a30028a2301a9fee18044da8cdcd95768fd1422358a3c6f4a3eb82d
 id = "script:scripts/control_plane_release.py"
 owner = "Control-plane operations"
 purpose = "Validate the immutable local control-plane deployment selection."
-definition = "sha256:52facbbe98242aea47574540f175ffcbdd4b7257bff7b3bfdc440bb7e6baf4f2"
+definition = "sha256:45ed99d15d3d01017145592319b60038c425c4aa96362e1e5c8f7a0251047dc5"
 
 [[routes]]
 id = "script:scripts/control_plane_runtime.py"
@@ -413,7 +413,7 @@ definition = "sha256:bade719f6d0b86109ad5bbd7ec1889f15c7927bae5a1eea1ccb92c710f1
 id = "script:scripts/gitops.py"
 owner = "Control-plane operations"
 purpose = "Validate, bootstrap and inspect local GitOps and render reviewed checkout inputs offline."
-definition = "sha256:80524b008f139b0c173b0f793feb352b7c8099f64fd0718db48ad4a4f80b53d5"
+definition = "sha256:ae4529e74babaee13db95c8a939a7c11eaca366d132b7e94eefb1ca9ac1c6185"
 
 [[routes]]
 id = "script:scripts/infrastructure_release.py"

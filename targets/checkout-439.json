@@ -1,0 +1,7 @@
+{
+  "profile": "kind-perfeng-checkout",
+  "clusterName": "perfeng-checkout-439",
+  "disposable": true,
+  "providerPin": "deployments/checkout-439-infrastructure.json",
+  "httpsPort": 18459
+}

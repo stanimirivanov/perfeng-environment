@@ -26,11 +26,20 @@ DEFAULT_LOCK = ROOT / "deployments" / "local-control-plane.json"
 DEFAULT_K8S_ROOT = ROOT.parent / "perfeng-k8s"
 DEFAULT_CONTROL_PLANE_ROOT = ROOT.parent / "perfeng-control-plane"
 DEFAULT_INFRASTRUCTURE_ROOT = ROOT.parent / "k8s-infrastructure"
+DEFAULT_CONSOLE_ROOT = ROOT.parent / "perfeng-console"
 CHECKOUT_LOCK = "deployments/local-checkout-control-plane.json"
 CHECKOUT_BUNDLE = "bundles/local-kind-checkout/1.0.0"
 CHECKOUT_DESCRIPTOR = "identities/checkout-environment.json"
 INFRASTRUCTURE_REPOSITORY = "https://github.com/stanimirivanov/k8s-infrastructure"
 INFRASTRUCTURE_CONFIGURATION = "clusters/local-kind/iac-pilot/main.tf"
+NAMED_CHECKOUT_PROFILE = "kind-perfeng-checkout"
+NAMED_CHECKOUT_CONFIGURATION = f"clusters/local-kind/{NAMED_CHECKOUT_PROFILE}/main.tf"
+CONSOLE_REPOSITORY = "https://github.com/stanimirivanov/perfeng-console.git"
+CONSOLE_IMAGE = re.compile(r"ghcr\.io/stanimirivanov/perfeng-console@sha256:[0-9a-f]{64}")
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+CONSOLE_PUBLICATION = re.compile(
+    r"https://github\.com/stanimirivanov/perfeng-console/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*"
+)
 CONTROL_PLANE_REPOSITORY = "https://github.com/stanimirivanov/perfeng-control-plane.git"
 DEPLOYMENT_REPOSITORY = "https://github.com/stanimirivanov/perfeng-k8s.git"
 CONTROL_PLANE_IMAGE = re.compile(
@@ -45,6 +54,24 @@ REPOSITORY_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 RUNTIME_CONFIG_MAP = re.compile(r"perfeng-control-plane-runtime-[0-9a-f]{12}")
 REGISTRY_CONFIG_MAP = re.compile(r"perfeng-runtime-registry-[0-9a-f]{12}")
 CONTROL_PLANE_HTTP_PORT = 8080
+
+
+@dataclass(frozen=True)
+class ConsoleSelection:
+    """Published Console image and release identity verified by Environment."""
+
+    source_revision: str
+    image: str
+    config_digest: str
+    publication_run: str
+
+
+@dataclass(frozen=True)
+class InfrastructureSelection:
+    """Reviewed provider revision for a disposable named checkout."""
+
+    source_revision: str
+    profile: str
 
 
 @dataclass(frozen=True)
@@ -64,6 +91,8 @@ class DeploymentLock:
     entry_contracts_versions: tuple[str, ...] = ()
     package_path: str = ""
     package_provenance_revision: str = ""
+    console: ConsoleSelection | None = None
+    infrastructure: InfrastructureSelection | None = None
 
 
 @dataclass(frozen=True)
@@ -155,13 +184,60 @@ def portable_path(value: Any, location: str) -> str:
     return value
 
 
+def named_checkout_inputs(
+    root: Mapping[str, Any],
+) -> tuple[ConsoleSelection, InfrastructureSelection]:
+    """Read exact named-user release fields without exposing runtime inputs."""
+    console = mapping(
+        root["console"],
+        {"sourceRepository", "sourceRevision", "image", "configDigest", "publicationRun"},
+        "Console selection",
+    )
+    infrastructure = mapping(
+        root["infrastructure"],
+        {"sourceRepository", "sourceRevision", "profile"},
+        "Infrastructure selection",
+    )
+    if console["sourceRepository"] != CONSOLE_REPOSITORY:
+        raise ValueError("Invalid Console source repository")
+    if infrastructure["sourceRepository"] != INFRASTRUCTURE_REPOSITORY + ".git":
+        raise ValueError("Invalid Infrastructure source repository")
+    if infrastructure["profile"] != NAMED_CHECKOUT_PROFILE:
+        raise ValueError("Named checkout requires the reviewed Infrastructure profile")
+    return (
+        ConsoleSelection(
+            source_revision=string(console["sourceRevision"], REVISION, "Console source revision"),
+            image=string(console["image"], CONSOLE_IMAGE, "Console image"),
+            config_digest=string(console["configDigest"], IMAGE_DIGEST, "Console config digest"),
+            publication_run=string(
+                console["publicationRun"], CONSOLE_PUBLICATION, "Console publication run"
+            ),
+        ),
+        InfrastructureSelection(
+            source_revision=string(
+                infrastructure["sourceRevision"], REVISION, "Infrastructure source revision"
+            ),
+            profile=NAMED_CHECKOUT_PROFILE,
+        ),
+    )
+
+
 def load_lock(path: Path = DEFAULT_LOCK) -> DeploymentLock:
     """Load and strictly validate the deployment-lock document."""
     content = path.resolve(strict=True).read_text(encoding="utf-8")
     value = json.loads(content, object_pairs_hook=unique_object)
-    root = mapping(value, {"schemaVersion", "controlPlane", "deployment"}, "lock")
-    if type(root["schemaVersion"]) is not int or root["schemaVersion"] != 1:
+    if (
+        not isinstance(value, Mapping)
+        or type(value.get("schemaVersion")) is not int
+        or value["schemaVersion"] not in (1, 2)
+    ):
         raise ValueError("Unsupported deployment lock version")
+    fields = {"schemaVersion", "controlPlane", "deployment"}
+    named_checkout = value["schemaVersion"] == 2
+    if named_checkout:
+        fields |= {"console", "infrastructure"}
+    root = mapping(value, fields, "lock")
+    console, infrastructure = named_checkout_inputs(root) if named_checkout else (None, None)
 
     control_plane = mapping(
         root["controlPlane"],
@@ -252,6 +328,8 @@ def load_lock(path: Path = DEFAULT_LOCK) -> DeploymentLock:
         entry_contracts_versions=versions,
         package_path=package_path,
         package_provenance_revision=package_provenance_revision,
+        console=console,
+        infrastructure=infrastructure,
     )
 
 
@@ -339,8 +417,12 @@ def checkout_profile(
     lock: DeploymentLock, k8s_root: Path, infrastructure_root: Path
 ) -> tuple[dict[str, Any], str]:
     """Read the selected checkout profile and compare it to its reviewed Infrastructure bytes."""
+    infrastructure = lock.infrastructure
+    version = lock.bundle_version if infrastructure else "1.0.0"
+    bundle = f"bundles/local-kind-checkout/{version}" if infrastructure else CHECKOUT_BUNDLE
+    configuration = NAMED_CHECKOUT_CONFIGURATION if infrastructure else INFRASTRUCTURE_CONFIGURATION
     if (
-        lock.bundle_path != CHECKOUT_BUNDLE
+        lock.bundle_path != bundle
         or lock.entry_contracts_versions != ("0.13.0",)
         or lock.contracts_version != "registry"
     ):
@@ -351,6 +433,11 @@ def checkout_profile(
     entries = manifest["entries"]
     if len(entries) != 1 or entries[0]["testId"] != "checkout-api" or "benchmark" in entries[0]:
         raise ValueError("Checkout registry must select only checkout-api")
+    if infrastructure and entries[0].get("principals") != [
+        "local-operator",
+        "perfeng:named-checkout",
+    ]:
+        raise ValueError("Named checkout registry principals differ from the qualified selection")
     raw_descriptor = read(prefix + CHECKOUT_DESCRIPTOR)
     descriptor = json.loads(raw_descriptor, object_pairs_hook=unique_object)
     profile = descriptor["cluster"]
@@ -359,7 +446,7 @@ def checkout_profile(
     ).hexdigest()
     selected = {
         "id": "local-kind-checkout-linux",
-        "version": "1.0.0",
+        "version": version,
         "sha256": hashlib.sha256(raw_descriptor).hexdigest(),
         "fingerprint": fingerprint,
     }
@@ -369,23 +456,37 @@ def checkout_profile(
         or descriptor["version"] != selected["version"]
         or descriptor["platform"] != "linux-amd64"
         or descriptor["source"]["repository"] != INFRASTRUCTURE_REPOSITORY
-        or profile["configuration"] != INFRASTRUCTURE_CONFIGURATION
+        or profile["configuration"] != configuration
+        or (infrastructure and profile.get("profile") != infrastructure.profile)
     ):
         raise ValueError("Checkout registry differs from the reviewed Linux kind profile")
     infrastructure_revision = string(
         descriptor["source"]["gitSha"], REVISION, "checkout Infrastructure revision"
     )
+    if infrastructure and infrastructure_revision != infrastructure.source_revision:
+        raise ValueError("Infrastructure revision differs from the named checkout Deployment Lock")
     read_infra = revision_reader(
         infrastructure_root, INFRASTRUCTURE_REPOSITORY, infrastructure_revision
     )
-    if hashlib.sha256(read_infra(INFRASTRUCTURE_CONFIGURATION)).hexdigest() != profile["sha256"]:
+    if hashlib.sha256(read_infra(configuration)).hexdigest() != profile["sha256"]:
         raise ValueError("Checkout profile differs from the reviewed Infrastructure configuration")
     read_provenance = revision_reader(
         k8s_root, DEPLOYMENT_REPOSITORY, lock.package_provenance_revision
     )
-    for path, digest in json.loads(
-        read(prefix + "provenance.json"), object_pairs_hook=unique_object
-    )["files"].items():
+    provenance_path = prefix + "provenance.json"
+    provenance_bytes = read(provenance_path)
+    provenance = json.loads(provenance_bytes, object_pairs_hook=unique_object)
+    if infrastructure and (
+        read_provenance(provenance_path) != provenance_bytes
+        or provenance.get("controlPlaneValidator")
+        != {
+            "repository": CONTROL_PLANE_REPOSITORY.removesuffix(".git"),
+            "gitSha": lock.source_revision,
+        }
+        or not provenance.get("files")
+    ):
+        raise ValueError("Named checkout bundle provenance differs from the approved release")
+    for path, digest in provenance["files"].items():
         if hashlib.sha256(read_provenance(prefix + path)).hexdigest() != digest:
             raise ValueError("Checkout bundle provenance differs from the reviewed source")
         if hashlib.sha256(read(prefix + path)).hexdigest() != digest:
@@ -397,6 +498,9 @@ def validate(
     lock_path: Path = DEFAULT_LOCK,
     k8s_root: Path = DEFAULT_K8S_ROOT,
     control_plane_root: Path = DEFAULT_CONTROL_PLANE_ROOT,
+    *,
+    infrastructure_root: Path = DEFAULT_INFRASTRUCTURE_ROOT,
+    console_root: Path = DEFAULT_CONSOLE_ROOT,
 ) -> DeploymentLock:
     """Validate the lock, chart, bundle and package at one deployment commit."""
     lock = load_lock(lock_path)
@@ -423,6 +527,13 @@ def validate(
             import control_plane_runtime
 
         control_plane_runtime.validate_package_source(lock, read)
+    if lock.console:
+        checkout_profile(lock, k8s_root, infrastructure_root)
+        console_source = revision_reader(
+            console_root, CONSOLE_REPOSITORY, lock.console.source_revision
+        )
+        console_source("Dockerfile")
+        console_source("docs/development/named-console-image.md")
     return lock
 
 
@@ -432,10 +543,21 @@ def main() -> int:
     parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
     parser.add_argument("--k8s-root", type=Path, default=DEFAULT_K8S_ROOT)
     parser.add_argument("--control-plane-root", type=Path, default=DEFAULT_CONTROL_PLANE_ROOT)
+    parser.add_argument("--infrastructure-root", type=Path, default=DEFAULT_INFRASTRUCTURE_ROOT)
+    parser.add_argument("--console-root", type=Path, default=DEFAULT_CONSOLE_ROOT)
     args = parser.parse_args()
     try:
-        validate(args.lock, args.k8s_root, args.control_plane_root)
-        print("Validated immutable control-plane image, chart, bundle and runtime package.")
+        lock = validate(
+            args.lock,
+            args.k8s_root,
+            args.control_plane_root,
+            infrastructure_root=args.infrastructure_root,
+            console_root=args.console_root,
+        )
+        if lock.console:
+            print("Validated the named checkout Deployment Lock and pinned release sources.")
+        else:
+            print("Validated immutable control-plane image, chart, bundle and runtime package.")
     except (
         UnicodeError,
         ValueError,

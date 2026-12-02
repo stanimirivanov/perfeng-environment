@@ -1,0 +1,48 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: perfeng-checkout-439-console
+  namespace: argocd
+  labels:
+    app.kubernetes.io/managed-by: perfeng-environment
+    perfeng.io/environment: checkout-439
+    perfeng.io/workload: console
+spec:
+  project: perfeng-checkout-439
+  source:
+    repoURL: https://github.com/stanimirivanov/perfeng-environment.git
+    targetRevision: d61a0724bbd682a790c49a80ed1392821ecdca6a
+    path: gitops/environments/checkout-439/sources/console
+    kustomize:
+      patches:
+      - target:
+          group: apps
+          version: v1
+          kind: Deployment
+          name: perfeng-checkout-439-console
+          namespace: perf-platform
+        patch: |-
+          [
+            {
+              "op": "replace",
+              "path": "/spec/template/spec/containers/0/volumeMounts",
+              "value": [
+                {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/tls.crt", "subPath": "tls.crt", "readOnly": true},
+                {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/tls.key", "subPath": "tls.key", "readOnly": true},
+                {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/login.pem", "subPath": "login.pem", "readOnly": true},
+                {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/delegate.pem", "subPath": "delegate.pem", "readOnly": true},
+                {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/issuer-ca.pem", "subPath": "issuer-ca.pem", "readOnly": true},
+                {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/control-plane-ca.pem", "subPath": "control-plane-ca.pem", "readOnly": true}
+              ]
+            }
+          ]
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: perf-platform
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=false

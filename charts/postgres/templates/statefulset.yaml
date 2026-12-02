@@ -44,6 +44,25 @@ spec:
         - name: postgres
           image: {{ .Values.image | quote }}
           imagePullPolicy: IfNotPresent
+          {{- if .Values.tls }}
+          args:
+            - -c
+            - ssl=on
+            - -c
+            - ssl_min_protocol_version=TLSv1.2
+            - -c
+            - ssl_cert_file=/etc/perfeng/postgres-server-tls/tls.crt
+            - -c
+            - ssl_key_file=/etc/perfeng/postgres-server-tls/tls.key
+            - -c
+            - hba_file=/etc/perfeng/postgres-access/pg_hba.conf
+            - -c
+            - password_encryption=scram-sha-256
+            - -c
+            - log_statement=none
+            - -c
+            - log_min_error_statement=panic
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -59,7 +78,11 @@ spec:
             - name: POSTGRES_HOST_AUTH_METHOD
               value: scram-sha-256
             - name: POSTGRES_INITDB_ARGS
+              {{- if .Values.tls }}
+              value: --auth-host=scram-sha-256 --auth-local=peer
+              {{- else }}
               value: --auth-host=scram-sha-256 --auth-local=trust
+              {{- end }}
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           ports:
@@ -93,6 +116,14 @@ spec:
               mountPath: /tmp
             - name: shm
               mountPath: /dev/shm
+            {{- if .Values.tls }}
+            - name: server-tls
+              mountPath: /etc/perfeng/postgres-server-tls
+              readOnly: true
+            - name: postgres-access
+              mountPath: /etc/perfeng/postgres-access
+              readOnly: true
+            {{- end }}
       volumes:
         - name: auth
           secret:
@@ -106,6 +137,23 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 128Mi
+        {{- if .Values.tls }}
+        - name: server-tls
+          secret:
+            secretName: {{ .Values.tls.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        - name: postgres-access
+          configMap:
+            name: {{ .Values.tls.accessConfigMap | quote }}
+            items:
+              - key: pg_hba.conf
+                path: pg_hba.conf
+        {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "repository": "https://github.com/stanimirivanov/k8s-infrastructure.git",
+    "revision": "e0d3cfa938b0d408e149345185582f811c57ec90"
+  }
+}
