@@ -388,12 +388,13 @@ Verify all 498 bytes and SHA-256
 before syncing Control Plane.
 
 `make verify` checks the preparation guide's Bash syntax, executes its renderer
-against the exact Deployment Lock, and exercises target refusals with the pinned
-kubectl against a synthetic loopback API. `make named-checkout-database-check`
-runs the rendered database Jobs with synthetic credentials and certificate trust
-on an internal Docker network. CI records the tested Environment commit, lock
-SHA-256 and exact database images in the job summary. See the [fixture
-prerequisites](development/harness.md#named-checkout-preparation-fixtures) and
+against the exact Deployment Lock, and exercises target refusals against a
+synthetic loopback API when the pinned kubectl and GNU `timeout` are available.
+CI requires the loopback check. `make named-checkout-database-check` runs the
+rendered database Jobs and their TLS refusals with synthetic credentials and
+certificate trust on an internal Docker network. CI records the tested
+Environment commit, lock SHA-256 and exact database images in the job summary.
+See the [fixture prerequisites](development/harness.md#named-checkout-preparation-fixtures) and
 [Native preparation review in #445].
 
 The independent operator-book fixture qualification is tracked in #427. Link

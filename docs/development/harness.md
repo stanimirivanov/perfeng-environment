@@ -290,10 +290,11 @@ is live read-only acceptance, not deployment or certificate provisioning.
 ## Named checkout preparation fixtures
 
 `make verify` checks the preparation section of the [named checkout guide](../named-checkout-preview.md#run-the-named-native-preparation-jobs)
-using Bash and the local Git objects. The target preflight uses kubectl v1.35.0
-and a fixture-owned loopback API and kubeconfig. That test reports a skip when
-kubectl is absent locally. The Ubuntu validation job stages the checksum-verified
-client, so CI exercises the preflight on every run.
+using Bash and the local Git objects. The target preflight needs the same
+checksum-verified kubectl v1.35.0 Linux AMD64 binary used in CI, GNU `timeout`
+and a fixture-owned loopback API and kubeconfig. It skips locally with a reason
+when compatible tools are unavailable. The Ubuntu validation job stages the
+pinned client and requires the preflight to run.
 
 `make named-checkout-database-check` requires Linux AMD64 images, a local Docker
 engine and OpenSSL. Use the `--images` option on
@@ -302,10 +303,14 @@ to list the two required digests. Stage them through approved registry access
 before running the check. The fixture starts PostgreSQL without published ports
 and generates synthetic passwords and temporary certificate trust. It uses the
 repository's reviewed HBA with the internal Docker client subnet substituted for
-the Kubernetes Pod subnet. The two provisioning Jobs and the pinned migrator
-exercise TLS refusal paths, and the schema qualification and runtime grant Jobs
-check the resulting database state. All fixture containers and the internal
-network are removed by their per-run ownership label.
+the Kubernetes Pod subnet. All five rendered database Jobs exercise wrong,
+missing and malformed trust, a hostname mismatch and plaintext refusal.
+The schema qualification checks the retained migration ledger. The runtime
+grants check retained ACLs before the first successful grants and confirm
+SELECT-only access to the named access and identity tables afterward. The
+fixture gives non-root containers access to the public CA and SQL bind mounts
+under a restrictive umask. All fixture containers and the internal network
+are removed by their per-run ownership label.
 
 The `named-checkout-database` CI job runs for same-repository pull requests and
 manual dispatch. It uses the job's package-read token only to stage the exact

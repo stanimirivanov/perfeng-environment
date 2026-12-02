@@ -85,6 +85,8 @@ jobs:
       - name: Run repository-local verification
         run: make verify
         working-directory: perfeng-environment
+        env:
+          PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT: "1"
       - name: Install checksum-verified Caddy for offline gateway adaptation
         shell: bash
         run: |

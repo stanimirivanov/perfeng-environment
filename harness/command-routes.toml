@@ -641,7 +641,7 @@ definition = "sha256:f01c80bb5f05c4a1988a1ec45fd8488e7ffb6168bac0b009e301501eb18
 id = "script:tests/integration/named_checkout_database.py"
 owner = "Environment GitOps"
 purpose = "Resolve the pinned named preparation images and exercise the rendered database Jobs with synthetic inputs."
-definition = "sha256:6eccea8b603535ffa7762eed365d26955fd782ff3bd7b94f5bc9f9f7d2a32207"
+definition = "sha256:fdc7a38979e32a1c04751b17a0055fad0217efa1e92f08b017cfd9df9fddbcc2"
 
 [[routes]]
 id = "script:tests/integration/release-workflows/adoption_identity_evidence.py"
@@ -1451,7 +1451,7 @@ definition = "sha256:64b78bf244da124ecb6c95ba2839514c4bd98592bd2fdbfcddde757ed32
 id = "workflow:.github/workflows/validate.yml#validate/step-12"
 owner = "Environment project verification"
 purpose = "Run repository-local verification on the runner matrix."
-definition = "sha256:632304880b803c7cb8dfb414a7bbc2a19bdddd1a4b189bd1bbd0e1856f6c492a"
+definition = "sha256:ce712d078fdf9cd0a3d7fb60fc5f9608aee921ef80ecb859a7bff44b8cd69a78"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-13"

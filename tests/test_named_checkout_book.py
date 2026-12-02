@@ -1,6 +1,8 @@
 """Exercise the named checkout preparation guide at its command boundaries."""
 
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +28,41 @@ from tests.named_checkout_book import (
 
 NAMESPACE = "/api/v1/namespaces/kube-system"
 UID = "da03a7d6-086b-4b54-a823-2f1e67bf7ef0"
+KUBECTL_SHA256 = "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
+
+
+def pinned_kubectl() -> Path:
+    command = shutil.which("kubectl")
+    requirement = "requires the checksum-verified kubectl v1.35.0 Linux AMD64 client"
+    if not command:
+        raise ValueError(f"{requirement}; kubectl is absent from PATH")
+    path = Path(command).resolve()
+    try:
+        with path.open("rb") as client:
+            digest = hashlib.file_digest(client, "sha256").hexdigest()
+        if digest != KUBECTL_SHA256:
+            raise ValueError(f"{requirement}; kubectl on PATH has a different checksum")
+        subprocess.check_output([path, "version", "--client"], timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"{requirement}; the selected kubectl could not run") from error
+    return path
+
+
+def gnu_timeout() -> Path:
+    for name in ("timeout", "gtimeout", "gnutimeout"):
+        command = shutil.which(name)
+        if not command:
+            continue
+        path = Path(command).resolve()
+        try:
+            version = subprocess.check_output(
+                [path, "--version"], env={**os.environ, "LC_ALL": "C"}, text=True, timeout=10
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if "GNU coreutils" in version:
+            return path
+    raise ValueError("requires GNU timeout on PATH as timeout, gtimeout or gnutimeout")
 
 
 @contextmanager
@@ -179,16 +216,20 @@ class NamedCheckoutBookTests(unittest.TestCase):
             self.assertIn("requires the exact reviewed Deployment Lock SHA-256", rendered)
             self.assertNotIn("kind:", rendered)
 
-    @unittest.skipUnless(shutil.which("kubectl"), "requires the staged kubectl client")
     def test_book_preflight_checks_the_dedicated_context_endpoint_and_uid(self):
-        version = subprocess.check_output(
-            ["kubectl", "version", "--client", "-o", "json"], text=True, timeout=10
-        )
-        self.assertEqual(json.loads(version)["clientVersion"]["gitVersion"], "v1.35.0")
+        try:
+            kubectl, timeout = pinned_kubectl(), gnu_timeout()
+        except ValueError as error:
+            if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
+                self.fail(str(error))
+            self.skipTest(str(error))
         [preflight] = [block for block in book_blocks("bash") if "observed_uid=" in block]
         with tempfile.TemporaryDirectory() as temporary, kubernetes_api() as (endpoint, requests):
             private = Path(temporary)
+            (private / "kubectl").symlink_to(kubectl)
+            (private / "timeout").symlink_to(timeout)
             env = {
+                "PATH": os.pathsep.join((str(private), os.environ.get("PATH", os.defpath))),
                 "CHECKOUT_KUBECONFIG": kubeconfig(private / "dedicated.json", endpoint),
                 "CHECKOUT_CONTEXT": "reviewed",
                 "CHECKOUT_API_ENDPOINT": endpoint,

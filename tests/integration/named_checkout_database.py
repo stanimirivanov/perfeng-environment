@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import yaml
 
-from scripts.cluster import verify_local_docker
+from scripts.cluster import command_deadline, verify_local_docker
 from tests.named_checkout_book import DATABASE_STEPS, LOCK, ROOT, book_blocks, git, make_review
 
 GRAPH = Path("gitops/environments/checkout-439")
@@ -27,6 +27,13 @@ TRUST = "/etc/perfeng/postgres-trust"
 KEYCLOAK = "perfeng_checkout_keycloak"
 ROLE_NAMES = ("postgres", "perfeng_migration", "perfeng_runtime", KEYCLOAK)
 PSQL_OPTIONS = "-X -w -qAt -v ON_ERROR_STOP=1".split()
+TLS_REFUSALS = (
+    ("wrong-ca", HOST, False, "certificate verify failed"),
+    ("missing-ca", HOST, False, 'ca.pem" does not exist'),
+    ("invalid-ca", HOST, False, "could not read root certificate file"),
+    ("approved", WRONG_HOST, False, "does not match host name"),
+    ("approved", HOST, True, "pg_hba.conf rejects connection"),
+)
 POSTGRES_START = """
 install -o postgres -g postgres -m 0600 /fixture/server.key /tmp/server.key
 install -o postgres -g postgres -m 0644 /fixture/server.crt /tmp/server.crt
@@ -116,10 +123,14 @@ class DatabaseFixture:
 
     def make_tls(self) -> Path:
         server = self.private / "server"
-        server.mkdir()
-        for name in ("approved", "wrong-ca"):
+        server.mkdir(mode=0o700)
+        # These bind mounts contain public data read by the rendered non-root clients.
+        for name in ("approved", "wrong-ca", "missing-ca", "invalid-ca"):
             trust = self.private / name
             trust.mkdir()
+            trust.chmod(0o755)
+        for name in ("approved", "wrong-ca"):
+            trust = self.private / name
             self.run(
                 "Create a disposable certificate authority",
                 *"openssl req -x509 -newkey rsa:2048 -noenc -days 1".split(),
@@ -130,10 +141,10 @@ class DatabaseFixture:
                 "-out",
                 str(trust / "ca.pem"),
             )
-        (self.private / "missing-ca").mkdir()
-        invalid = self.private / "invalid-ca"
-        invalid.mkdir()
-        (invalid / "ca.pem").write_text("invalid PEM\n", encoding="utf-8")
+            (trust / "ca.pem").chmod(0o644)
+        invalid = self.private / "invalid-ca" / "ca.pem"
+        invalid.write_text("invalid PEM\n", encoding="utf-8")
+        invalid.chmod(0o644)
         request = self.private / "server.csr"
         extensions = self.private / "server.ext"
         extensions.write_text(f"subjectAltName=DNS:{HOST}\n", encoding="utf-8")
@@ -166,7 +177,8 @@ class DatabaseFixture:
         return server
 
     def start(self) -> None:
-        verify_local_docker()
+        with command_deadline(30):
+            verify_local_docker()
         self.docker_checked = True
         for image in (self.postgres, self.migrator):
             platform = self.run(
@@ -283,6 +295,7 @@ class DatabaseFixture:
         refusal: str = "",
         hostname: str = HOST,
         sslmode: str = "verify-full",
+        trust: str = "approved",
     ) -> str:
         env = {
             "PGHOST": hostname,
@@ -292,6 +305,7 @@ class DatabaseFixture:
             "PGPASSWORD": self.passwords[role],
             "PGSSLMODE": sslmode,
             "PGSSLROOTCERT": f"{TRUST}/ca.pem",
+            "PGREQUIREAUTH": "scram-sha-256",
             "PGGSSENCMODE": "disable",
             "PGSSLMINPROTOCOLVERSION": "TLSv1.2",
             "PGCONNECT_TIMEOUT": "5",
@@ -299,10 +313,10 @@ class DatabaseFixture:
         }
         flags = [part for key in env for part in ("--env", key)]
         return self.run(
-            f"Query fixture {db} as {role}",
+            f"Query fixture {db} as {role} ({trust}, {hostname}, {sslmode})",
             *self.client(),
             *"--interactive --user 999:999 --mount".split(),
-            self.mount(self.private / "approved", TRUST),
+            self.mount(self.private / trust, TRUST),
             *flags,
             "--entrypoint",
             "psql",
@@ -382,15 +396,16 @@ class DatabaseFixture:
                 )
                 source = self.private / step
                 source.mkdir(exist_ok=True)
+                source.chmod(0o755)
                 for item in volume["items"]:
                     name = item["path"]
                     require(
                         name == Path(name).name and name not in {".", ".."},
                         f"Unexpected mount file in {step}",
                     )
-                    (source / name).write_text(
-                        self.configmap["data"][item["key"]], encoding="utf-8"
-                    )
+                    path = source / name
+                    path.write_text(self.configmap["data"][item["key"]], encoding="utf-8")
+                    path.chmod(0o644)
             cmd.extend(("--mount", self.mount(source, mount["mountPath"])))
         entrypoint, *prefix = container["command"]
         self.run(
@@ -411,15 +426,12 @@ def check_tls[T](
     fixture: DatabaseFixture, step: str, refusal: str, observe: Callable[[], T]
 ) -> None:
     retained = observe()
-    for trust, host, plaintext in (
-        ("wrong-ca", HOST, False),
-        ("missing-ca", HOST, False),
-        ("invalid-ca", HOST, False),
-        ("approved", WRONG_HOST, False),
-        ("approved", HOST, True),
-    ):
+    for trust, host, plaintext, _ in TLS_REFUSALS:
         fixture.job(step, trust=trust, host=host, plaintext=plaintext, refusal=refusal)
-        require(observe() == retained, f"{step} changed provisioning state on a TLS refusal")
+        require(
+            observe() == retained,
+            f"{step} changed retained state on a TLS refusal ({trust}, {host}, plaintext={plaintext})",
+        )
 
 
 def check_keycloak(fixture: DatabaseFixture) -> None:
@@ -520,23 +532,55 @@ def check_control_plane(fixture: DatabaseFixture) -> None:
     require(fixture.sql(probe) == "schema-absent", "DBA probe did not prove the schema was absent")
     fixture.job("migration")
     require(fixture.sql(probe) == "", "DBA probe did not observe the migrated schema")
-    fixture.job("schema-qualification")
     migration = "perfeng_migration"
     ledger = "perfeng_control.schema_migrations"
     condition = "version='0030_named_checkout_admission.sql'"
+
+    # The rendered SQL Jobs redact libpq errors. Confirm that each input reaches
+    # its intended refusal with the same migration identity and client image.
+    for trust, host, plaintext, refusal in TLS_REFUSALS:
+        fixture.sql(
+            "SELECT 1;",
+            role=migration,
+            hostname=host,
+            sslmode="disable" if plaintext else "verify-full",
+            trust=trust,
+            refusal=refusal,
+        )
+
+    def ledger_state() -> str:
+        return fixture.sql(f"SELECT to_jsonb(m) FROM {ledger} m ORDER BY version;", role=migration)
+
+    check_tls(fixture, "schema-qualification", "[SCHEMA-QUALIFICATION]", ledger_state)
+    qualified = ledger_state()
+    fixture.job("schema-qualification")
+    require(ledger_state() == qualified, "Read-only qualification changed the migration ledger")
     expected = fixture.sql(f"SELECT sha256 FROM {ledger} WHERE {condition};", role=migration)
     require(
         bool(re.fullmatch(r"[0-9a-f]{64}", expected)),
         "Selected named admission migration missing from ledger",
     )
     fixture.sql(f"UPDATE {ledger} SET sha256=repeat('0',64) WHERE {condition};", role=migration)
+    corrupted = ledger_state()
     fixture.job("schema-qualification", refusal="[SCHEMA-QUALIFICATION]")
     require(
-        fixture.sql(f"SELECT sha256 FROM {ledger} WHERE {condition};", role=migration) == "0" * 64,
+        ledger_state() == corrupted,
         "The refused qualification altered the migration ledger",
     )
     fixture.sql(f"UPDATE {ledger} SET sha256='{expected}' WHERE {condition};", role=migration)
+    require(ledger_state() == qualified, "Failed to restore the tested migration ledger")
     fixture.job("schema-qualification")
+
+    def grants_state() -> str:
+        return fixture.sql("""
+            SELECT oid, nspacl FROM pg_namespace WHERE nspname='perfeng_control';
+            SELECT c.oid, c.relacl FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='perfeng_control' ORDER BY c.oid;
+            SELECT p.oid, p.proacl FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='perfeng_control' ORDER BY p.oid;
+        """)
+
+    check_tls(fixture, "runtime-grants", "[RUNTIME-GRANTS]", grants_state)
     fixture.job("runtime-grants")
     runtime = "perfeng_runtime"
     require(
@@ -556,6 +600,22 @@ def check_control_plane(fixture: DatabaseFixture) -> None:
         )
         == "t|t|t|f|f|t|f",
         "Runtime authority differs from the approved grants",
+    )
+    require(
+        fixture.sql(
+            """
+        SELECT name
+        FROM (VALUES ('identity_delegations'), ('identity_enrollments'), ('run_services'),
+                     ('service_grants')) AS tables(name)
+        WHERE has_table_privilege(current_user, 'perfeng_control.' || name, 'SELECT')
+          AND NOT has_table_privilege(current_user, 'perfeng_control.' || name,
+              'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN, SELECT WITH GRANT OPTION')
+        ORDER BY name;
+        """,
+            role=runtime,
+        ).splitlines()
+        == ["identity_delegations", "identity_enrollments", "run_services", "service_grants"],
+        "Expected SELECT-only runtime access to the named access and identity tables",
     )
     fixture.sql("SELECT count(*) FROM perfeng_control.runs;", role=runtime)
     fixture.sql(f"SELECT version FROM {ledger};", role=runtime, refusal="permission denied")
@@ -577,6 +637,7 @@ def main() -> None:
             print(fixture.postgres)
             print(fixture.migrator)
             return
+        failure: BaseException | None = None
         try:
             print(f"Environment revision: {git(ROOT, 'rev-parse', 'HEAD')}", flush=True)
             print(
@@ -595,7 +656,11 @@ def main() -> None:
             )
             check_keycloak(fixture)
             check_control_plane(fixture)
+        except BaseException as error:
+            failure = error
+            raise
         finally:
+            diagnostics = []
             try:
                 if hasattr(fixture, "server"):
                     fixture.run(
@@ -604,9 +669,18 @@ def main() -> None:
                         "logs",
                         fixture.server,
                     )
-            finally:
+            except Exception as error:
+                diagnostics.append(error)
+            try:
                 if fixture.docker_checked:
                     fixture.cleanup()
+            except Exception as error:
+                diagnostics.append(error)
+            if failure is not None:
+                for error in diagnostics:
+                    failure.add_note(f"Fixture finalization failed: {error}")
+            elif diagnostics:
+                raise ExceptionGroup("Fixture finalization failed", diagnostics)
 
 
 if __name__ == "__main__":
