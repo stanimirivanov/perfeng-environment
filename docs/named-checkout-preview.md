@@ -211,17 +211,44 @@ qualification require their own verification evidence.
 Use the approved clean checkout, `ENV_REVISION` and exact lock from the
 [offline review](#verify-the-lock-and-render-the-named-checkout). For live Job
 creation, also require the separately authorized [fresh target in #443].
-Set `CHECKOUT_KUBECONFIG` to its dedicated kubeconfig, verify the approved
-`CHECKOUT_CONTEXT`, API endpoint and independently recorded `kube-system`
-UID, and use that context for every observation and mutation. Confirm the
-named root and foundation Applications are Synced at their reviewed revisions,
-both datastore StatefulSets and PVCs match their approved owners, and
-PostgreSQL and SeaweedFS are Ready. Keep Keycloak and Control Plane unsynced
-until preparation succeeds. Before first Control Plane migration, have the
-database owner confirm through the approved TLS connection that
-`perfeng_control` is absent. Stop on any existing schema or unexpected
-Application, Job, database, role, PVC or input owner and review retained
-state before proceeding.
+Load the dedicated `CHECKOUT_KUBECONFIG`, reviewed `CHECKOUT_CONTEXT` and
+`CHECKOUT_API_ENDPOINT`, and independently recorded `CHECKOUT_CLUSTER_UID`
+from the approved private binding. Run this read-only preflight before using
+that kubeconfig and context for any preparation observation or mutation.
+
+```bash
+(
+  set -euo pipefail
+  : "${CHECKOUT_KUBECONFIG:?Set the approved dedicated kubeconfig}"
+  : "${CHECKOUT_CONTEXT:?Set the reviewed context}"
+  : "${CHECKOUT_API_ENDPOINT:?Set the reviewed Kubernetes API endpoint}"
+  : "${CHECKOUT_CLUSTER_UID:?Set the independently recorded kube-system UID}"
+
+  observed_endpoint=$(timeout --kill-after=5s 15s kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" \
+    --context "$CHECKOUT_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+  if [[ "$observed_endpoint" != "$CHECKOUT_API_ENDPOINT" ]]; then
+    printf '%s\n' 'Stop: the selected context has a different API endpoint.' >&2
+    exit 1
+  fi
+
+  observed_uid=$(timeout --kill-after=5s 15s kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" \
+    --context "$CHECKOUT_CONTEXT" --request-timeout=10s get namespace kube-system \
+    -o jsonpath='{.metadata.uid}')
+  if [[ "$observed_uid" != "$CHECKOUT_CLUSTER_UID" ]]; then
+    printf '%s\n' 'Stop: the cluster has a different kube-system UID.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'The API endpoint and kube-system UID match the approved target.'
+)
+```
+
+Stop on any error or mismatch and review the private binding with
+Infrastructure and Operations. Confirm the named root and foundation
+Applications are Synced at their reviewed revisions, both datastore
+StatefulSets and PVCs match their approved owners, and PostgreSQL and
+SeaweedFS are Ready. Keep Keycloak and Control Plane unsynced until
+preparation succeeds. Stop on any unexpected Application, Job, database,
+role, PVC or input owner and review retained state before proceeding.
 
 Deliver the following inputs out of band in `perf-platform`. Confirm their
 ownership, exact keys and scope privately. Keep credentials and Secret
@@ -236,6 +263,31 @@ contents out of manifests, command arguments, logs and evidence.
 | `perfeng-control-plane-runtime` | Supply the existing runtime inputs. Verify privately that `PERFENG_DATABASE_URL` uses the corresponding `perfeng_runtime` password and the exact PostgreSQL name, port 5432, database `perfeng`, `sslmode=verify-full` and `sslrootcert=/etc/perfeng/postgres-trust/ca.pem`. |
 | `perfeng-checkout-439-keycloak-db` | `password` for `perfeng_checkout_keycloak`, a separate login used by the Keycloak Job and Deployment. It owns only the separate `keycloak` database and its initial schema, without cluster-wide role or database creation privileges. |
 | `perfeng-s3-auth`, `perfeng-control-plane-registry` | Supply the bucket bootstrap credential and the pinned migrator pull Secret. Also supply `perfeng-execution-registry` in `perf-generators` for the registry Job. |
+
+Immediately before the first Control Plane `migration` Job, have the DBA run
+this query in a new session through the approved DBA route, with the private
+DBA credential and the approved CA. Use `postgres` on database `perfeng` at
+`postgres.perf-platform.svc.cluster.local:5432` with `sslmode=verify-full`,
+the approved CA as `sslrootcert`, `gssencmode=disable`,
+`ssl_min_protocol_version=TLSv1.2` and `connect_timeout=10`. Keep the approved
+route and private credential handling in place.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL statement_timeout = '10s';
+SELECT 'schema-absent'
+WHERE current_database() = 'perfeng' AND current_user = 'postgres'
+  AND EXISTS (
+    SELECT FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl
+      AND version IN ('TLSv1.2', 'TLSv1.3')
+  )
+  AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'perfeng_control');
+COMMIT;
+```
+
+Require the `schema-absent` row and a successful commit. On any error or
+missing row, stop and have the DBA review the connection and retained schema.
 
 Set `CHECKOUT_REVIEW_DIR` to an existing private directory. Render these
 files from the repository root. The command checks the exact lock hash and
@@ -287,7 +339,7 @@ Kubernetes API token. Verify each Job completed before submitting the next.
 | Step | Namespace and prerequisite | Deadline | Evidence and recovery |
 | --- | --- | --- | --- |
 | `bucket` | `perf-platform`, Ready SeaweedFS and its bootstrap credential | 180 s | Bucket verified or created after confirmed absence. Inspect bucket ownership after an uncertain result. |
-| `keycloak-database` | `perf-platform`, PostgreSQL Ready with certificate and DBA and Keycloak credentials | 240 s | Keycloak database owner and application login verified with TLS. An exact repeat verifies without changing credentials or ownership. A conflicting owner or partial database creation stops until the DBA reviews retained state. |
+| `keycloak-database` | `perf-platform`, PostgreSQL Ready with certificate and DBA and Keycloak credentials | 240 s | Verified TLS login, exact database owner and ACL, and `public` owned by `pg_database_owner` with usable CREATE and USAGE privileges. An exact repeat preserves credentials and ownership. A conflicting owner or partial role/database pair requires DBA review. |
 | `database-roles` | `perf-platform`, verified DBA and separate Control Plane passwords | 240 s | Both Control Plane logins authenticate over TLS. Inspect the database owner, role attributes and scoped grants after a refusal. |
 | `migration` | `perf-platform`, initially absent schema, quiescent Control Plane and exact image available | 180 s | Job completes at the selected digest. On failure inspect the ledger and ownership before deciding whether another attempt is safe. |
 | `schema-qualification` | `perf-platform`, migration completed | 180 s | Read-only verification of the exact 30 migration hashes, owners and named admission objects. Stop on any mismatch and preserve the ledger. |
@@ -320,7 +372,14 @@ success output, revision, lock digest and approved binding. Stop on failure,
 timeout or uncertain creation. Preserve the Job and external state and
 obtain a reviewed recovery decision before creating a new Job. For the
 Keycloak repeat, use a new Job and verify the same database and login
-identities and TLS result. Record the approved checkout policy read as in the
+identities and TLS result. If creation left only the marked login or left the
+database closed, preserve the retained objects and keep any closed database
+closed. The DBA reviews the exact role and database identities, owners,
+ACLs, schema ownership and private credentials before approving recovery.
+Retry after the DBA verifies that both objects are absent or that the exact
+approved pair and usable login have been restored.
+
+Record the approved checkout policy read as in the
 [checkout policy procedure](checkout-fresh-install.md#verify-or-publish-the-checkout-policy),
 using the named package at `8678185529e58226663d6d253b19c9423fed6e4e` and
 `bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json` as the source.
@@ -328,12 +387,19 @@ Verify all 498 bytes and SHA-256
 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`
 before syncing Control Plane.
 
-Link the passing [operator-book evidence in #427] before starting the fresh
-install. Fixtures exercise the exact render command, lock and input refusal,
-TLS rejection and safe repeat and conflicting ownership. Use #443 for actual
-Job admission and image pulls on the approved cluster, the Cilium ingress
-policy, mounted credentials and CA, and the manual workload sync and health
-observations. Record the independent authenticated journey in #439.
+The deterministic named checkout tests exercise the offline render commands,
+lock and input refusal, and rendered PostgreSQL ingress selection. Disposable
+PostgreSQL verification covers first creation, exact repeat, and TLS and
+ownership refusals. [Native preparation review in #445]
 
+The independent operator-book fixture qualification is tracked in #427. Link
+its passing evidence before starting the fresh install. [Operator-book evidence in #427]
+
+Use #443 for actual Job admission and image pulls on the approved cluster,
+the Cilium ingress policy, mounted credentials and CA, and manual workload
+sync and health observations. Record the independent authenticated journey in
+#439. [Fresh target in #443]
+
+[native preparation review in #445]: https://github.com/stanimirivanov/perfeng-environment/pull/445
 [operator-book evidence in #427]: https://github.com/stanimirivanov/perfeng-environment/issues/427
 [fresh target in #443]: https://github.com/stanimirivanov/perfeng-environment/issues/443

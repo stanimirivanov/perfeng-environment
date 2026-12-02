@@ -239,7 +239,7 @@ definition = "sha256:87b1897e61a119d163d9c76f5f8841273973eccf846fd4f3c623066605e
 id = "script:gitops/environments/checkout-439/preparation/keycloak-database.sh"
 owner = "Control-plane operations"
 purpose = "Provision and verify the named Keycloak database and scoped login through the TLS-bound database preparation Job."
-definition = "sha256:0e7ec50cbdd568010ebd8d23539f7b3d8d1073d5cf237fd3370db74fc9ddaa49"
+definition = "sha256:6f2a4685329ecfbd3fd6e78fe70cbb9fdcf56865d3eeebc9953ea9df559f670b"
 
 [[routes]]
 id = "script:gitops/release-workflows/scripts/bucket.sh"

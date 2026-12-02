@@ -13,9 +13,12 @@ SET search_path = pg_catalog;
 SET lock_timeout = '5s';
 SET statement_timeout = '30s';
 SELECT pg_advisory_lock(70657266439) AS locked \gset
-SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'perfeng_checkout_keycloak') AS role_absent,
-       NOT EXISTS (SELECT FROM pg_database WHERE datname = 'keycloak') AS database_absent,
-       NOT EXISTS (
+WITH retained_state AS (
+  SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'perfeng_checkout_keycloak') AS role_absent,
+         NOT EXISTS (SELECT FROM pg_database WHERE datname = 'keycloak') AS database_absent
+)
+SELECT role_absent,
+       role_absent = database_absent AND NOT EXISTS (
          SELECT FROM pg_roles r WHERE r.rolname = 'perfeng_checkout_keycloak' AND (
            NOT r.rolcanlogin OR NOT r.rolinherit OR r.rolconnlimit <> -1 OR r.rolvaliduntil IS NOT NULL
            OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
@@ -31,7 +34,7 @@ SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'perfeng_checkout_keyclo
            OR d.datacl::text IS DISTINCT FROM '{perfeng_checkout_keycloak=CTc/perfeng_checkout_keycloak}'
            OR shobj_description(d.oid, 'pg_database') IS DISTINCT FROM 'perfeng checkout-439 keycloak database v1'
          )
-       ) AS ownership_matches \gset
+       ) AS ownership_matches FROM retained_state \gset
 \if :ownership_matches
 \else
   \echo ownership-conflict
@@ -54,8 +57,6 @@ SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'perfeng_checkout_keyclo
   \unset keycloak_password
   COMMENT ON ROLE perfeng_checkout_keycloak IS 'perfeng checkout-439 keycloak login v1';
   COMMIT;
-\endif
-\if :database_absent
   -- CREATE DATABASE cannot share a transaction with the owner marker and
   -- ACL. A stopped partial creation stays closed and requires owner review.
   CREATE DATABASE keycloak OWNER perfeng_checkout_keycloak TEMPLATE template0 ALLOW_CONNECTIONS false;
@@ -72,20 +73,27 @@ SQL
     exit 1
 fi
 if [ "$result" != verified ]; then
-    echo '[KEYCLOAK_OWNERSHIP] Existing database or login differs from the reviewed owner and scope.' >&2
+    echo '[KEYCLOAK_OWNERSHIP] The database and login must both be absent or match the reviewed owner and scope.' >&2
     exit 1
 fi
 
 # Test the same database, user, server name and CA consumed by Keycloak JDBC.
 if ! tls=$(PGPASSWORD="$KEYCLOAK_PASSWORD" PGDATABASE=keycloak PGUSER=perfeng_checkout_keycloak \
-    psql -X -w -qAt -v ON_ERROR_STOP=1 2>/dev/null -c "
-      SELECT version FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()
-        AND ssl AND has_schema_privilege(current_user, 'public', 'CREATE')"); then
+    psql -X -w -qAt -v ON_ERROR_STOP=1 2>/dev/null <<'SQL'
+SET search_path = pg_catalog;
+SELECT version FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl AND EXISTS (
+  SELECT FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner
+  WHERE n.nspname = 'public' AND r.rolname = 'pg_database_owner'
+    AND has_schema_privilege(current_user, n.oid, 'CREATE')
+    AND has_schema_privilege(current_user, n.oid, 'USAGE')
+);
+SQL
+); then
     echo '[KEYCLOAK_LOGIN] Keycloak could not authenticate using verified TLS.' >&2
     exit 1
 fi
 case "$tls" in
     TLSv1.2|TLSv1.3) ;;
-    *) echo '[KEYCLOAK_LOGIN] Keycloak connection did not prove the required TLS and schema access.' >&2; exit 1 ;;
+    *) echo '[KEYCLOAK_LOGIN] Keycloak connection did not prove the required TLS, public schema owner and privileges.' >&2; exit 1 ;;
 esac
 printf 'Keycloak database owner and application login verified with %s.\n' "$tls"

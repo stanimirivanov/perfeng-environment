@@ -2241,9 +2241,14 @@ See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transact
   verify the certificate's name and chain, the pinned TLS and ingress
   configuration, and the corresponding private Secret. Keep hostname and
   CA verification enabled.
-- `DATABASE_OWNERSHIP` and `KEYCLOAK_OWNERSHIP` mean the existing owner or
-  privilege scope needs a DBA decision. A Keycloak database left closed
-  during partial creation also requires review. Preserve the attempt,
-  database and credentials. Inspect the full owner and ACL before any retry.
-  Check for a retained Job and an uncertain commit after a timeout.
+- `DATABASE_OWNERSHIP` and `KEYCLOAK_OWNERSHIP` require a DBA decision on
+  ownership or privilege scope. The Keycloak Job refuses a one-sided role and
+  database pair, and a database left closed during partial creation stays
+  closed. Preserve the Job, retained objects and credentials while the DBA
+  compares their identities, owners and ACLs with the approved state.
+- `KEYCLOAK_LOGIN` requires the DBA to check verified TLS authentication,
+  `pg_database_owner` ownership of `public`, and the Keycloak login's CREATE
+  and USAGE privileges. A privilege grant alone cannot satisfy the owner
+  check. Check for an uncertain commit after a timeout and obtain a DBA
+  recovery decision before any retry.
   [Named Job recovery](named-checkout-preview.md#run-the-named-native-preparation-jobs)
