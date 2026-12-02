@@ -107,13 +107,19 @@ definition = "sha256:eab84a3ce59d7e39ae515bd69b7721ebcec98a25433fa2c9f73b765907e
 id = "make:Makefile#help"
 owner = "Environment engineering"
 purpose = "Display the engineering command surface."
-definition = "sha256:d6d85cd948a4663cd1e5ba2d7c4ecee17120ea5e98083b3de6f0d3c63bff7e8f"
+definition = "sha256:2c91a40a1ca2674559e6fddbd7ff94e44c9f1270b2f80f13f50133f047d95cd9"
 
 [[routes]]
 id = "make:Makefile#keycloak-qualification"
 owner = "Keycloak qualification"
 purpose = "Run the opt-in disposable Keycloak identity fixture."
 definition = "sha256:c6f6d29f7058d34ab88f432eaaa2fff05dbc50192717c1983b4f48e50f01c4c2"
+
+[[routes]]
+id = "make:Makefile#named-checkout-database-check"
+owner = "Environment GitOps"
+purpose = "Execute the reviewed named preparation Jobs against disposable PostgreSQL."
+definition = "sha256:968daeef8819c41d9b513e9efc2aac7cd6cce06d486cdc6b0966c323bdb49647"
 
 [[routes]]
 id = "make:Makefile#native-gateway-check"
@@ -630,6 +636,12 @@ id = "script:tests/integration/argus-perfeng/shadow.py"
 owner = "Joint Argus integration"
 purpose = "Emit a bounded advisory receipt without uploading private fixture files."
 definition = "sha256:f01c80bb5f05c4a1988a1ec45fd8488e7ffb6168bac0b009e301501eb18ee714"
+
+[[routes]]
+id = "script:tests/integration/named_checkout_database.py"
+owner = "Environment GitOps"
+purpose = "Resolve the pinned named preparation images and exercise the rendered database Jobs with synthetic inputs."
+definition = "sha256:6eccea8b603535ffa7762eed365d26955fd782ff3bd7b94f5bc9f9f7d2a32207"
 
 [[routes]]
 id = "script:tests/integration/release-workflows/adoption_identity_evidence.py"
@@ -1548,3 +1560,39 @@ id = "workflow:.github/workflows/validate.yml#native-target-image/step-5"
 owner = "Environment project verification"
 purpose = "Build and verify the native browser candidate in CI."
 definition = "sha256:ba8eac7c19915aab2928c5eb58405e5151cbde1b902fe07da3781c7f475e6ac8"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-1"
+owner = "CI checkout and trust"
+purpose = "Check out the tested Environment commit and reviewed source history."
+definition = "sha256:83558a5526f196eaaf7ccbd58d899837d9715a77c25bae769b21becb2afb6771"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-2"
+owner = "CI runner setup"
+purpose = "Provision the workflow-selected Python toolchain."
+definition = "sha256:7fd03b7866477cedc572ce968c7cc1f93b9776e37d745c81ee1c7ac5a57bf831"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-3"
+owner = "CI runner setup"
+purpose = "Provision uv using the reviewed Action reference and tool settings."
+definition = "sha256:3f778e3bb7da0025d860f55dead63d7e9b3c3e234aad50163db4a466fb9a4f92"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:named-preparation-images"
+owner = "Environment GitOps"
+purpose = "Read immutable image references from the real named preparation renderer and reviewed inputs."
+definition = "sha256:0bd2ff6acdd00f766384d17871e6a278e88bda57fa6bfc11dcb556f9710744d8"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:stage-preparation-images"
+owner = "CI checkout and trust"
+purpose = "Stage the exact Linux AMD64 images using an ephemeral registry login."
+definition = "sha256:fda28557697c1c08c5f99929e28f07e5121eebac4c6636adb072a0585d84aa90"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:named-preparation-database"
+owner = "Environment GitOps"
+purpose = "Run the disposable PostgreSQL fixture and record revision and image evidence."
+definition = "sha256:3e3094f971970ebd9c13ead97a0d83bd48c3b75a54d50a44a7160fb51617cf01"

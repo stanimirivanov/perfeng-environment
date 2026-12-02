@@ -2252,3 +2252,17 @@ See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transact
   check. Check for an uncertain commit after a timeout and obtain a DBA
   recovery decision before any retry.
   [Named Job recovery](named-checkout-preview.md#run-the-named-native-preparation-jobs)
+
+
+### Named checkout fixture refusals
+
+- If the Bash renderer refuses a clean revision, verify that the local checkout
+  has the native source revision from the named graph and the exact Deployment
+  Lock. The loopback test needs Bash, GNU `timeout` and the checksum-verified
+  kubectl v1.35.0 from workspace CI. Any mismatch is a fixture failure. A
+  local skip reports that kubectl is unavailable.
+- If the isolated database check cannot start, confirm the local Docker engine,
+  both exact Linux AMD64 digests, and OpenSSL. For a database refusal, inspect the
+  named stage and tested revision in CI before changing fixture inputs. The
+  fixture checks credentials in captured output and PostgreSQL logs, with only
+  non-secret evidence recorded in the job summary. [Fixture prerequisites](development/harness.md#named-checkout-preparation-fixtures)

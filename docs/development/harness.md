@@ -287,6 +287,31 @@ exact resource identities. Normal `make verify` checks its separate AppProject a
 Application without sibling or cluster access. `task kubernetes:metrics-health`
 is live read-only acceptance, not deployment or certificate provisioning.
 
+## Named checkout preparation fixtures
+
+`make verify` checks the preparation section of the [named checkout guide](../named-checkout-preview.md#run-the-named-native-preparation-jobs)
+using Bash and the local Git objects. The target preflight uses kubectl v1.35.0
+and a fixture-owned loopback API and kubeconfig. That test reports a skip when
+kubectl is absent locally. The Ubuntu validation job stages the checksum-verified
+client, so CI exercises the preflight on every run.
+
+`make named-checkout-database-check` requires Linux AMD64 images, a local Docker
+engine and OpenSSL. Use the `--images` option on
+`uv run --locked --offline python -m tests.integration.named_checkout_database`
+to list the two required digests. Stage them through approved registry access
+before running the check. The fixture starts PostgreSQL without published ports
+and generates synthetic passwords and temporary certificate trust. It uses the
+repository's reviewed HBA with the internal Docker client subnet substituted for
+the Kubernetes Pod subnet. The two provisioning Jobs and the pinned migrator
+exercise TLS refusal paths, and the schema qualification and runtime grant Jobs
+check the resulting database state. All fixture containers and the internal
+network are removed by their per-run ownership label.
+
+The `named-checkout-database` CI job runs for same-repository pull requests and
+manual dispatch. It uses the job's package-read token only to stage the exact
+images, and its summary records the tested commit, lock and both image digests.
+See [fixture diagnostics](../troubleshooting.md#named-checkout-fixture-refusals).
+
 ## Extending the harness
 
 Integration behavior needs actual disposable acceptance before PR handoff when
