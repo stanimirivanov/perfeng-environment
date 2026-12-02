@@ -230,6 +230,18 @@ purpose = "Serve deterministic functional test responses in the sample workload.
 definition = "sha256:face84ad6649bfa1241bb463e2042176c045690d1279d7035c3615392ca2dfdc"
 
 [[routes]]
+id = "script:gitops/environments/checkout-439/preparation/database-roles.sh"
+owner = "Control-plane operations"
+purpose = "Provision and verify the named Control Plane logins through the TLS-bound database preparation Job."
+definition = "sha256:87b1897e61a119d163d9c76f5f8841273973eccf846fd4f3c623066605eccb1e"
+
+[[routes]]
+id = "script:gitops/environments/checkout-439/preparation/keycloak-database.sh"
+owner = "Control-plane operations"
+purpose = "Provision and verify the named Keycloak database and scoped login through the TLS-bound database preparation Job."
+definition = "sha256:0e7ec50cbdd568010ebd8d23539f7b3d8d1073d5cf237fd3370db74fc9ddaa49"
+
+[[routes]]
 id = "script:gitops/release-workflows/scripts/bucket.sh"
 owner = "Release GitOps"
 purpose = "Prepare the selected evidence bucket through the versioned external-state Job."
@@ -413,7 +425,7 @@ definition = "sha256:bade719f6d0b86109ad5bbd7ec1889f15c7927bae5a1eea1ccb92c710f1
 id = "script:scripts/gitops.py"
 owner = "Control-plane operations"
 purpose = "Validate, bootstrap and inspect local GitOps and render reviewed checkout inputs offline."
-definition = "sha256:ae4529e74babaee13db95c8a939a7c11eaca366d132b7e94eefb1ca9ac1c6185"
+definition = "sha256:6495446ed97cc3dfddf4fe1fb2a0d9c8860d666b8ac2827c52efdff0d726284d"
 
 [[routes]]
 id = "script:scripts/infrastructure_release.py"

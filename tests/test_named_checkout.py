@@ -1,9 +1,12 @@
 """Offline render contracts for the reviewed named checkout selection."""
 
 import shutil
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -33,6 +36,7 @@ class NamedCheckoutTests(unittest.TestCase):
         ):
             (self.root / path).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / path, self.root / path)
+        shutil.copytree(ROOT / "gitops/release-workflows", self.root / "gitops/release-workflows")
         self.reviewed = {
             path.relative_to(self.root).as_posix(): path.read_bytes()
             for path in self.root.rglob("*")
@@ -57,6 +61,11 @@ class NamedCheckoutTests(unittest.TestCase):
     def render(self) -> dict[str, Any]:
         return gitops.checkout_root_application(self.root, REVIEWED_REVISION, named_checkout=True)
 
+    def preparation(self, step: str) -> str:
+        return gitops.render_checkout_preparation(
+            step, self.root, named_checkout=True, revision=REVIEWED_REVISION
+        )
+
     def test_reviewed_named_root_uses_manual_sync(self) -> None:
         root = self.render()
         self.assertEqual(root["metadata"]["name"], "perfeng-checkout-439-root")
@@ -65,6 +74,161 @@ class NamedCheckoutTests(unittest.TestCase):
             root["spec"]["syncPolicy"]["automated"],
             {"enabled": False, "prune": False, "selfHeal": False},
         )
+
+    def test_keycloak_job_uses_separate_credentials_and_matches_reviewed_ingress(self) -> None:
+        job = yaml.safe_load(self.preparation("keycloak-database"))
+        metadata = job["metadata"]
+        self.assertEqual(metadata["namespace"], "perf-platform")
+        self.assertEqual(metadata["generateName"], "perfeng-checkout-439-keycloak-database-")
+        template = job["spec"]["template"]
+        self.assertEqual(
+            template["metadata"]["labels"]["perfeng.io/checkout-439-db-client"], "true"
+        )
+        pod = template["spec"]
+        self.assertIs(pod["automountServiceAccountToken"], False)
+        [container] = pod["containers"]
+        variables = {entry["name"]: entry for entry in container["env"]}
+        self.assertEqual(
+            variables["PGPASSWORD"]["valueFrom"]["secretKeyRef"],
+            {"name": "perfeng-postgres-auth", "key": "password"},
+        )
+        self.assertEqual(
+            variables["KEYCLOAK_PASSWORD"]["valueFrom"]["secretKeyRef"],
+            {"name": "perfeng-checkout-439-keycloak-db", "key": "password"},
+        )
+        self.assertEqual(variables["PGDATABASE"]["value"], "perfeng")
+        self.assertEqual(variables["PGSSLMODE"]["value"], "verify-full")
+        self.assertEqual(variables["PGHOST"]["value"], "postgres.perf-platform.svc.cluster.local")
+        self.assertEqual(variables["PGSSLROOTCERT"]["value"], "/etc/perfeng/postgres-trust/ca.pem")
+        self.assertIn(
+            {
+                "name": "postgres-trust",
+                "mountPath": "/etc/perfeng/postgres-trust",
+                "readOnly": True,
+            },
+            container["volumeMounts"],
+        )
+        self.assertIn(
+            {
+                "name": "postgres-trust",
+                "configMap": {
+                    "name": "perfeng-checkout-439-postgres-ca",
+                    "items": [{"key": "ca.pem", "path": "ca.pem"}],
+                },
+            },
+            pod["volumes"],
+        )
+
+    def test_exact_migrator_and_checked_ledger_replace_the_legacy_inputs(self) -> None:
+        job = yaml.safe_load(self.preparation("migration"))
+        pod = job["spec"]["template"]["spec"]
+        [container] = pod["containers"]
+        self.assertEqual(
+            container["image"],
+            "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:"
+            "2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7",
+        )
+        self.assertEqual(pod["imagePullSecrets"], [{"name": "perfeng-control-plane-registry"}])
+        variables = {entry["name"]: entry for entry in container["env"]}
+        self.assertEqual(
+            variables["PERFENG_DATABASE_URL"]["value"],
+            "postgresql://perfeng_migration@postgres.perf-platform.svc.cluster.local:5432/perfeng"
+            "?sslmode=verify-full&sslrootcert=/etc/perfeng/postgres-trust/ca.pem"
+            "&connect_timeout=10",
+        )
+        self.assertEqual(
+            variables["PGPASSWORD"]["valueFrom"]["secretKeyRef"],
+            {"name": "perfeng-control-plane-database", "key": "migration-password"},
+        )
+        [configmap] = yaml.safe_load_all(self.preparation("configmaps"))
+        self.assertIs(configmap["immutable"], True)
+        self.assertNotIn("database-roles.sh", configmap["data"])
+        sql = configmap["data"]["schema-qualification.sql"]
+        self.assertIn("SELECT count(*) FROM actual)=30", sql)
+        self.assertIn("0030_named_checkout_admission.sql", sql)
+        self.assertIn(
+            "perfeng_control.bind_named_checkout", configmap["data"]["runtime-grants.sql"]
+        )
+        legacy = gitops.render_checkout_preparation("migration", self.root)
+        self.assertIn("migration-url", legacy)
+        self.assertNotIn("perfeng.io/checkout-439-db-client", legacy)
+
+    def test_preparation_refuses_lock_changes_even_with_a_matching_revision(self) -> None:
+        changed = self.reviewed[LOCK.as_posix()] + b"\n"
+        (self.root / LOCK).write_bytes(changed)
+        self.reviewed[LOCK.as_posix()] = changed
+        with self.assertRaisesRegex(ValueError, "exact reviewed Deployment Lock SHA-256"):
+            self.preparation("migration")
+
+    def test_preparation_refuses_inputs_from_a_different_revision(self) -> None:
+        path = self.root / GRAPH / "preparation/keycloak-database.sh"
+        path.write_text("echo unexpected\n")
+        with self.assertRaisesRegex(ValueError, "preparation differs from the reviewed commit"):
+            self.preparation("keycloak-database")
+
+    def test_book_commands_render_only_the_database_pods_with_postgres_ingress(self) -> None:
+        _, policy = yaml.safe_load_all(
+            (self.root / GRAPH / "sources/postgres/access.yaml").read_text()
+        )
+        job_selectors = [
+            source["podSelector"]["matchLabels"]
+            for rule in policy["spec"]["ingress"]
+            for source in rule["from"]
+            if "perfeng.io/checkout-439-db-client" in source["podSelector"]["matchLabels"]
+        ]
+        [job_selector] = job_selectors
+        database_steps = (
+            "keycloak-database",
+            "database-roles",
+            "migration",
+            "schema-qualification",
+            "runtime-grants",
+        )
+        for step in (*database_steps, "bucket", "execution-registry"):
+            with self.subTest(step=step):
+                output = StringIO()
+                argv = [
+                    "scripts/gitops.py",
+                    "render-checkout-preparation",
+                    "--named-checkout",
+                    "--revision",
+                    REVIEWED_REVISION,
+                    "--step",
+                    step,
+                ]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(gitops.cluster, "ROOT", self.root),
+                ):
+                    with redirect_stdout(output):
+                        self.assertEqual(gitops.main(), 0)
+                job = yaml.safe_load(output.getvalue())
+                template = job["spec"]["template"]
+                pod_labels = template.get("metadata", {}).get("labels", {})
+                self.assertEqual(job_selector.items() <= pod_labels.items(), step in database_steps)
+                self.assertNotIn("sslmode=disable", output.getvalue())
+                self.assertNotIn("migration-url", output.getvalue())
+
+    def test_preparation_cli_refuses_unbound_or_mutating_named_renders(self) -> None:
+        for flags in ([], ["--execute", "--revision", REVIEWED_REVISION], ["--revision", "main"]):
+            with self.subTest(flags=flags):
+                output = StringIO()
+                argv = [
+                    "scripts/gitops.py",
+                    "render-checkout-preparation",
+                    "--named-checkout",
+                    "--step",
+                    "keycloak-database",
+                    *flags,
+                ]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(gitops.cluster, "ROOT", self.root),
+                ):
+                    with redirect_stdout(output):
+                        self.assertEqual(gitops.main(), 1)
+                self.assertIn("Local GitOps error", output.getvalue())
+                self.assertNotIn("kind: Job", output.getvalue())
 
     def test_changed_lock_bytes_refuse_the_reviewed_root(self) -> None:
         (self.root / LOCK).write_bytes(self.reviewed[LOCK.as_posix()] + b"\n")

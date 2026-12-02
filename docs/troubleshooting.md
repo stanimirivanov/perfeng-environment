@@ -2232,6 +2232,18 @@ See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transact
   digest and repeat the chart and package renders from the pinned Git
   commits. Check the five mounted paths against the reviewed `registryItems`.
   [Offline render](named-checkout-preview.md#verify-the-lock-and-render-the-named-checkout)
-- Keep named checkout activation paused when a native preparation Job still
-  selects the previous image or a plaintext PostgreSQL connection. Verify
-  the expected TLS Job inputs and the exact migrator digest before resuming.
+- For named preparation, use `render-checkout-preparation --named-checkout
+  --revision "$ENV_REVISION" --step "$PREPARATION_STEP"` from the approved
+  checkout. A lock or source refusal requires the reviewed bytes. Compare the
+  migrator digest and the database Pods' ingress label before proceeding.
+- If a Pod cannot mount the PostgreSQL CA, compare the named ConfigMap and
+  required `ca.pem` key to the approved input. For connection failures,
+  verify the certificate's name and chain, the pinned TLS and ingress
+  configuration, and the corresponding private Secret. Keep hostname and
+  CA verification enabled.
+- `DATABASE_OWNERSHIP` and `KEYCLOAK_OWNERSHIP` mean the existing owner or
+  privilege scope needs a DBA decision. A Keycloak database left closed
+  during partial creation also requires review. Preserve the attempt,
+  database and credentials. Inspect the full owner and ACL before any retry.
+  Check for a retained Job and an uncertain commit after a timeout.
+  [Named Job recovery](named-checkout-preview.md#run-the-named-native-preparation-jobs)
