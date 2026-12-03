@@ -1,0 +1,158 @@
+{{- $pins := .Files.Get "preparation/pins.json" | fromJson }}
+{{- $stages := list
+    (dict "name" "sql-probe" "wave" "-18" "secrets" (dict "probe" "perfeng-checkout-db-probe"))
+    (dict "name" "keycloak-database" "wave" "-17" "secrets" (dict "keycloak" "perfeng-cloudnativepg-keycloak-db"))
+    (dict "name" "control-roles" "wave" "-16" "secrets" (dict "migration" "perfeng-checkout-migration" "runtime" "perfeng-checkout-runtime"))
+    (dict "name" "migration-admission" "wave" "-15" "secrets" (dict "migration" "perfeng-checkout-migration"))
+    (dict "name" "migration" "wave" "-14" "secrets" (dict "migration" "perfeng-checkout-migration"))
+    (dict "name" "qualification" "wave" "-13" "secrets" (dict "migration" "perfeng-checkout-migration"))
+    (dict "name" "runtime-grants" "wave" "-12" "secrets" (dict "migration" "perfeng-checkout-migration"))
+    (dict "name" "issuer-discovery" "wave" "-1" "secrets" dict)
+}}
+{{- range $stage := $stages }}
+{{- $migration := eq $stage.name "migration" }}
+{{- $issuer := eq $stage.name "issuer-discovery" }}
+{{- $writer := has $stage.name (list "keycloak-database" "control-roles") }}
+{{- $releaseSQL := has $stage.name (list "qualification" "runtime-grants") }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: checkout-{{ $stage.name }}
+  namespace: perf-platform
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: {{ $stage.wave | quote }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        workload: sut
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $migration }}
+      imagePullSecrets:
+        - name: perfeng-control-plane-registry
+      initContainers:
+        - name: stage-busybox
+          image: {{ $.Values.migrationGateImage }}
+          command: [/bin/busybox, cp, /bin/busybox, /checkout-bin/busybox]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: checkout-bin
+              mountPath: /checkout-bin
+      {{- end }}
+      containers:
+        - name: verify
+          {{- if $migration }}
+          image: {{ $pins.controlPlaneImage }}
+          command: [/checkout-bin/busybox, sh, /preparation/migrate-hook.sh]
+          {{- else if $issuer }}
+          image: {{ $.Values.issuerProbeImage }}
+          command: [python, -B, /preparation/issuer.py]
+          {{- else }}
+          image: {{ $pins.postgresqlImage }}
+          command: [/bin/sh, /preparation/hook.sh, {{ $stage.name }}]
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: '1'
+              memory: 256Mi
+          volumeMounts:
+            - name: preparation
+              mountPath: /preparation
+              readOnly: true
+            - name: approval
+              mountPath: /approval
+              readOnly: true
+            {{- if $issuer }}
+            - name: issuer-trust
+              mountPath: /issuer-trust
+              readOnly: true
+            {{- else }}
+            - name: postgres-trust
+              mountPath: /etc/perfeng/postgres-trust
+              readOnly: true
+            {{- end }}
+            {{- if $migration }}
+            - name: checkout-bin
+              mountPath: /checkout-bin
+              readOnly: true
+            {{- end }}
+            {{- if $writer }}
+            - name: provisioning
+              mountPath: /inputs/provisioning
+              readOnly: true
+            {{- end }}
+            {{- if $releaseSQL }}
+            - name: release-sql
+              mountPath: /release-sql
+              readOnly: true
+            {{- end }}
+            {{- range $input, $name := $stage.secrets }}
+            - name: {{ $input }}
+              mountPath: /inputs/{{ $input }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: preparation
+          configMap:
+            name: perfeng-cloudnativepg-preparation
+        - name: approval
+          secret:
+            secretName: perfeng-checkout-approval
+            defaultMode: 0440
+        {{- if $issuer }}
+        - name: issuer-trust
+          configMap:
+            name: perfeng-cloudnativepg-issuer-ca
+        {{- else }}
+        - name: postgres-trust
+          configMap:
+            name: perfeng-cloudnativepg-postgres-ca
+        {{- end }}
+        {{- if $migration }}
+        - name: checkout-bin
+          emptyDir: {}
+        {{- end }}
+        {{- if $writer }}
+        - name: provisioning
+          secret:
+            secretName: perfeng-checkout-provisioning
+            defaultMode: 0440
+            optional: true
+        {{- end }}
+        {{- if $releaseSQL }}
+        - name: release-sql
+          configMap:
+            name: perfeng-cloudnativepg-release-sql
+        {{- end }}
+        {{- range $input, $name := $stage.secrets }}
+        - name: {{ $input }}
+          secret:
+            secretName: {{ $name }}
+            defaultMode: 0440
+        {{- end }}
+{{- end }}

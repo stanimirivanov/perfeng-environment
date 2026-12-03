@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "infrastructure": {
+    "sourceRepository": "https://github.com/stanimirivanov/k8s-infrastructure.git",
+    "sourceRevision": "69b653eaac78d3dd8be1fc05193aaafcfb50f8a1",
+    "profile": "kind-perfeng-checkout",
+    "databaseCapability": true
+  },
+  "database": {
+    "cluster": "perfeng-checkout-db",
+    "storageClass": "local-retained",
+    "image": "ghcr.io/cloudnative-pg/postgresql:17.12-202611300810-standard-trixie@sha256:1c5cf41945f978ab5d0147b48f73f5b39baa06c6c7e369726a25645c69db834f"
+  },
+  "controlPlaneSelection": {
+    "path": "deployments/checkout-439.json",
+    "sha256": "3d794dfc4a23a64b03a3cb07b7de1025b70bafa70f53e62a56f2a7694c866a69"
+  },
+  "keycloakImage": "quay.io/keycloak/keycloak@sha256:4da21f9a53bcbac1026a0d654b740a81e98e5de4c45457076acc74b4d94b1551"
+}

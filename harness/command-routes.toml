@@ -155,7 +155,8 @@ definition = "sha256:58695d9b768fcd1f6aeb8fe0e2fae29fd971a1f033c64b97bfcf5b507cb
 id = "make:Makefile#render-check"
 owner = "Environment GitOps"
 purpose = "Validate Helm charts offline."
-definition = "sha256:c883b68e31df3fbeb49829b8a0afa076785fe23d9ef0a0f3f79085fa8a869d7f"
+definition = "sha256:410f87dbf2e7d3ca1562a069d230147667ffc068892b7e2f00153f0dc8d594bd"
+
 
 [[routes]]
 id = "make:Makefile#supply-chain"
@@ -248,6 +249,34 @@ purpose = "Provision and verify the named Keycloak database and scoped login thr
 definition = "sha256:6f2a4685329ecfbd3fd6e78fe70cbb9fdcf56865d3eeebc9953ea9df559f670b"
 
 [[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/approval.sh"
+owner = "Environment GitOps"
+purpose = "Read the private checkout hook approval and verify the reviewed PostgreSQL trust digest."
+definition = "sha256:7c0b18014581cf9fc796714c01ac8cacac7bc26644ea5f4328c39dc5119e102d"
+
+
+[[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/hook.sh"
+owner = "Environment GitOps"
+purpose = "Run the scoped SQL probe and prepared database stages in reviewed order."
+definition = "sha256:5de645b353ce6a7caa3c865e4b50600b7af1d2bd9c0478142bd81f4eacbde90c"
+
+
+[[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/issuer.py"
+owner = "Environment GitOps"
+purpose = "Verify live Keycloak discovery over the approved HTTPS trust before Control Plane."
+definition = "sha256:dcdea62d8a278ea7fccd2d608eda00f8a9441a143576254f214aab6ba3a6a02c"
+
+
+[[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/migrate-hook.sh"
+owner = "Environment GitOps"
+purpose = "Gate the pinned distroless migration on an approved first install."
+definition = "sha256:22473077ab427a2c029d7ded6364f3d4a49f121c011c0d67022ac3d9461ea7fd"
+
+
+[[routes]]
 id = "script:gitops/environments/cloudnativepg-checkout/preparation/prepare.sh"
 owner = "Control-plane operations"
 purpose = "Run guarded CloudNativePG checkout preparation and read-only repeat stages over verified TLS."
@@ -324,6 +353,13 @@ id = "script:scripts/check_sample_api.py"
 owner = "Environment engineering"
 purpose = "Opt-in functional check against sibling k6 sources; loopback only, not a benchmark."
 definition = "sha256:34e4f580e976eeefe05581f45497f05d9a38ade8db7cc744eb4bed7ca805d9aa"
+
+[[routes]]
+id = "script:scripts/cloudnativepg_sync.py"
+owner = "Environment GitOps"
+purpose = "Render the checkout and submit or reconcile one exact Foundation-approved full sync."
+definition = "sha256:0236299820b82c8d89ac6e4a810d8f4b65418f0e5a6df3da557765fb5c77f99e"
+
 
 [[routes]]
 id = "script:scripts/cluster.py"
@@ -642,6 +678,20 @@ id = "script:tests/integration/argus-perfeng/shadow.py"
 owner = "Joint Argus integration"
 purpose = "Emit a bounded advisory receipt without uploading private fixture files."
 definition = "sha256:f01c80bb5f05c4a1988a1ec45fd8488e7ffb6168bac0b009e301501eb18ee714"
+
+[[routes]]
+id = "script:tests/integration/cloudnativepg_checkout_admission.py"
+owner = "Environment GitOps"
+purpose = "Check real Argo CD and native Kubernetes admission refusals for the disposable checkout."
+definition = "sha256:a5d1b6ffe5f5d612980f658aedeedea08ee6a0fc6d97d036ed80aeda1ee26648"
+
+
+[[routes]]
+id = "script:tests/integration/cloudnativepg_checkout_kind.py"
+owner = "Environment GitOps"
+purpose = "Observe live checkout wave order and compare retained database, storage and workload identities."
+definition = "sha256:9e745510c08d62985ac5304092d1abc8024a65b45d3c47f1bd055db5d789322b"
+
 
 [[routes]]
 id = "script:tests/integration/cloudnativepg_checkout_database.py"

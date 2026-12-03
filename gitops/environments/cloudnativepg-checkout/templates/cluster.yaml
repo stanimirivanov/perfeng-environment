@@ -1,0 +1,64 @@
+{{- $pins := .Files.Get "preparation/pins.json" | fromJson }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: perfeng-cloudnativepg-preparation
+  namespace: perf-platform
+  annotations:
+    argocd.argoproj.io/sync-wave: '-20'
+data:
+{{- range $path, $_ := .Files.Glob "preparation/*" }}
+  {{ base $path }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: perfeng-checkout-db
+  namespace: perf-platform
+  annotations:
+    argocd.argoproj.io/sync-wave: '-19'
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  instances: 1
+  imageName: {{ $pins.postgresqlImage }}
+  enableSuperuserAccess: false
+  affinity:
+    nodeSelector:
+      workload: sut
+  storage:
+    storageClass: local-retained
+    size: 2Gi
+  certificates:
+    serverTLSSecret: perfeng-checkout-db-tls
+    serverCASecret: perfeng-checkout-db-server-ca
+  bootstrap:
+    initdb:
+      database: perfeng
+      owner: perfeng_checkout_provisioner
+      secret:
+        name: perfeng-checkout-db-bootstrap
+      postInitApplicationSQLRefs:
+        configMapRefs:
+          - name: perfeng-cloudnativepg-preparation
+            key: bootstrap.sql
+  managed:
+    roles:
+      - name: perfeng_checkout_probe
+        ensure: present
+        login: true
+        connectionLimit: 2
+        passwordSecret:
+          name: perfeng-checkout-db-probe
+  postgresql:
+    parameters: {{ .Files.Get "preparation/postgresql-parameters.json" | fromJson | toYaml | nindent 6 }}
+    pg_hba:
+      - hostnossl all all all reject
+      - host all postgres all reject
+      - hostssl postgres perfeng_checkout_probe 10.244.0.0/16 scram-sha-256
+      - hostssl perfeng perfeng_checkout_provisioner 10.244.0.0/16 scram-sha-256
+      - hostssl perfeng perfeng_migration 10.244.0.0/16 scram-sha-256
+      - hostssl perfeng perfeng_runtime 10.244.0.0/16 scram-sha-256
+      - hostssl keycloak perfeng_checkout_keycloak 10.244.0.0/16 scram-sha-256
+      - host all all all reject
