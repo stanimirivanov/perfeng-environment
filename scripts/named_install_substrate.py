@@ -318,7 +318,7 @@ def selected_credentials(
 
 
 class LiveReads:
-    """Use fixed API GETs against one TLS-verified snapshot of the approved context."""
+    """Use one TLS-verified snapshot of the approved context for API observations."""
 
     def __init__(self, path: Path, binding: CheckoutBinding):
         self.trust, self.headers = selected_credentials(path, binding)
@@ -328,6 +328,29 @@ class LiveReads:
         self.deadline = time.monotonic() + API_VERIFICATION_SECONDS
 
     def get(self, path: str, label: str) -> bytes:
+        return self._request("GET", path, label, expected_status=200)
+
+    def create_job(self, namespace: str, manifest: bytes) -> bytes:
+        """Send one native Job create using the same bound TLS context as preflight."""
+        if namespace not in {"perf-platform", "perf-generators"}:
+            raise ValueError("Preparation Job namespace is outside the named install")
+        return self._request(
+            "POST",
+            f"/apis/batch/v1/namespaces/{namespace}/jobs",
+            "the reviewed preparation Job create response",
+            expected_status=201,
+            body=manifest,
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        label: str,
+        *,
+        expected_status: int,
+        body: bytes | None = None,
+    ) -> bytes:
         deadline = min(self.deadline, time.monotonic() + API_REQUEST_SECONDS)
 
         def remaining() -> float:
@@ -357,9 +380,12 @@ class LiveReads:
                     timer = threading.Timer(remaining(), interrupt)
                     timer.start()
                     try:
-                        connection.request("GET", path, headers=self.headers)
+                        headers = self.headers
+                        if body is not None:
+                            headers = headers | {"Content-Type": "application/json"}
+                        connection.request(method, path, body=body, headers=headers)
                         with connection.getresponse() as response:
-                            if response.status != 200:
+                            if response.status != expected_status:
                                 raise ValueError(message)
                             raw = response.read(MAX_API_RESPONSE_BYTES + 1)
                             remaining()
