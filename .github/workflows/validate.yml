@@ -27,6 +27,7 @@ jobs:
           ref: 59b175492aad9d4b0900d03fe04dd0b2ff60c8eb
           path: k8s-infrastructure
           persist-credentials: false
+          fetch-depth: 0 # Include the named checkout’s pinned Infrastructure profile.
       - name: Check out pinned Kubernetes benchmark contracts
         if: runner.os == 'Linux'
         uses: actions/checkout@v7
@@ -43,6 +44,7 @@ jobs:
           ref: 4c762262422420a1a223e1d56c2c469ab1c38c89
           path: perfeng-k8s
           persist-credentials: false
+          fetch-depth: 0 # Include the named checkout’s packaging and provenance revisions.
       - name: Check out pinned native target chart
         if: runner.os == 'Linux'
         uses: actions/checkout@v7
