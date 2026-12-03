@@ -524,10 +524,16 @@ purpose = "Preview or explicitly collect read-only local Kubernetes benchmark qu
 definition = "sha256:928ee2aaf1e58bbd503a6dac20e9a0b0425e8f2bb3688a607f7efeb63404595c"
 
 [[routes]]
+id = "script:scripts/named_console_probe.cjs"
+owner = "Environment operations"
+purpose = "Collect the approved issuer and API HTTPS evidence from the named Console container."
+definition = "sha256:3b181863c3faa98e8c874d64d682c7e2af6c56a058f24c549ab6a28a8e3b9469"
+
+[[routes]]
 id = "script:scripts/named_install.py"
 owner = "Environment operations"
-purpose = "Verify the named install substrate and preparation checkpoints, and explicitly submit or resolve reviewed preparation Jobs."
-definition = "sha256:bdb5634b87366d10bc409843d70d6250f9248aecb456dcec65e4100a1307ccd5"
+purpose = "Verify named install substrate, preparation and workload readiness checkpoints, and explicitly submit or resolve reviewed preparation Jobs."
+definition = "sha256:958ba6d499538f9e973a56c2477a07b2d38c3da10dc01fd966fb0adda64d3c67"
 
 [[routes]]
 id = "script:scripts/native_connectivity.py"
@@ -1511,33 +1517,33 @@ definition = "sha256:a5146b96dbae847518b89517ca9b443aa6dc55de3e34a45c6c399c9c63f
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-11"
-owner = "Environment project verification"
-purpose = "Report the repository-local verification toolchain."
-definition = "sha256:64b78bf244da124ecb6c95ba2839514c4bd98592bd2fdbfcddde757ed325c257"
+owner = "CI runner setup"
+purpose = "Install checksum-verified Helm for workload fixtures and offline rendering."
+definition = "sha256:64f5160754a31c4e968ad6abbd2a33943182850e7b4b5886cb052e1fd0567af6"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-12"
 owner = "Environment project verification"
-purpose = "Run repository-local verification on the runner matrix."
-definition = "sha256:ce712d078fdf9cd0a3d7fb60fc5f9608aee921ef80ecb859a7bff44b8cd69a78"
+purpose = "Report the repository-local verification toolchain."
+definition = "sha256:575b003ceb5b8e77e139e51ee37623e317a5085525ed5dd58dfe4e1551248f24"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-13"
-owner = "CI runner setup"
-purpose = "Install checksum-verified Caddy for offline gateway adaptation."
-definition = "sha256:af32470d9fdf24290e8479d783cb493023ecbfea0807b1f41b6a8d704608989b"
+owner = "Environment project verification"
+purpose = "Run repository-local verification on the runner matrix."
+definition = "sha256:062989e86e340c556c55a6cd318a1afa49ac86839c9f4bed105adaaceafce30d"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-14"
-owner = "Environment project verification"
-purpose = "Validate native gateway configuration without starting a server."
-definition = "sha256:8c39d28f75bc33468cccee43ee1d75c79190b0a99c7d0600f2eb939437e988f8"
+owner = "CI runner setup"
+purpose = "Install checksum-verified Caddy for offline gateway adaptation."
+definition = "sha256:fd5ab7aba26dfefed27fda9172827c5c5de806fc66d2082894cbad547bd32c3a"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-15"
-owner = "CI runner setup"
-purpose = "Install Helm for offline rendering."
-definition = "sha256:e5b0f6b855f250eea0a5608646659dfe84816b25406f5f49041b9fe0dc96d3bc"
+owner = "Environment project verification"
+purpose = "Validate native gateway configuration without starting a server."
+definition = "sha256:a00f1b72bff61105ff275acf4e0fe613608a73e1b9f8e63b65a16c644fec1fa1"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-16"

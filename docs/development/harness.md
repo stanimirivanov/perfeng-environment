@@ -302,6 +302,17 @@ private handoff transfer, and TLS and policy refusals. The Ubuntu validation
 job stages the pinned client and requires the loopback tests. Local runs report a
 skip when compatible tools are unavailable.
 
+The workload readiness fixture uses the same completed preparation command,
+the pinned Helm renderer and separate loopback Gateway HTTPS to exercise
+offline preview, first verification and resume. It requires GNU `getent`,
+OpenSSL and a curl build with OpenSSL and certificate output (7.88 or later).
+It checks preflight refusal on an altered checkpoint, current datastore and
+route identities, laptop DNS and TLS failures, and stale Console Pod and trust
+evidence. All verifier API requests remain GETs. A separate copy of the owner's
+command uses local Node and jq, a fixture kubectl exec boundary and the
+loopback Gateway. The test stops capture when a Pod is replaced during the
+probe. In CI, the checksum-verified Helm installation precedes `make verify`.
+
 `make named-checkout-database-check` requires Linux AMD64 images, a local Docker
 engine and OpenSSL. Use the `--images` option on
 `uv run --locked --offline python -m tests.integration.named_checkout_database`

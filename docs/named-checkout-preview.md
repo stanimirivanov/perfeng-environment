@@ -12,6 +12,8 @@
 - Render the native preparation Jobs offline. On the separately approved
   target, verify PostgreSQL TLS, prepare Keycloak's database, and qualify
   Control Plane's migration and grants before syncing workloads.
+- Save the workload readiness checkpoint after manual sync and fresh
+  HTTPS evidence from the laptop and Console.
 
 ## Stage the reviewed sources
 
@@ -180,7 +182,7 @@ output. [Troubleshooting](troubleshooting.md#named-checkout-preview-refusals)
 | PostgreSQL and SeaweedFS | Sync the reviewed foundation Applications. Wait for the PostgreSQL StatefulSet to be Ready and confirm the named TLS and ingress objects. Verify both StatefulSets' PVC ownership and the approved private bucket access. |
 | Preparation | Run the [named native preparation Jobs](#run-the-named-native-preparation-jobs) on the bound context. Complete the Keycloak database Job before Keycloak sync and the Control Plane schema and runtime-grant Jobs before Control Plane sync. |
 | Keycloak, Gateway, Control Plane and sample SUT | Verify the separate Keycloak database and issuer discovery. Confirm CI and named reader grants, HTTPS with trusted certificates, the selected API replica, and the sample SUT health. |
-| Console | Verify the named profile is Ready and an independent engineer can sign in, open the real Run link and verify the original report. Record the unrelated-user and revocation results before changing the policy. |
+| Console | Complete the [workload readiness checkpoint](#verify-named-workload-readiness) before starting the authenticated walkthrough. An independent engineer then signs in, opens the real Run link and verifies the original report. Record the unrelated-user and revocation results before changing the policy. |
 
 The `console`, `issuer` and `api` names under `checkout-439.test` use one
 Gateway port. The Console route preserves the browser Host header and uses
@@ -806,6 +808,149 @@ seven Jobs and owner evidence pass, it saves a new private JSON record with
 Keep the receipt files and prior checkpoints. Use the completed preparation
 checkpoint before the separately authorized manual workload sync.
 [Preparation refusals](troubleshooting.md#named-install-preparation-refusals)
+
+## Verify named workload readiness
+
+Set `CHECKOUT_SUBSTRATE_CHECKPOINT` to the completed substrate record,
+`CHECKOUT_PREPARATION_CHECKPOINT` to the completed preparation record, and
+`CHECKOUT_WORKLOAD_APPROVAL` to the Operations owner's private approval for
+this activation. Keep the preparation approval and seven verified Job records
+in `CHECKOUT_HANDOFF`. The workload approval copies these fields from the
+completed preparation checkpoint.
+
+- `schemaVersion`, `environmentRevision`, `deploymentLockSha256`,
+  `checkoutBindingSha256`, `substrateCheckpointSha256`, `clusterUID` and
+  `preparationApprovalSha256`
+
+The Operations owner adds the following fields to the approved selection.
+
+| Additional approval fields | Value |
+| --- | --- |
+| `preparationCheckpointSha256` | SHA-256 of the completed preparation record's exact bytes |
+| `owner` | Name of the approved Console connectivity owner |
+| `applications` | Object with the approved live Argo CD Application UIDs keyed by `keycloak`, `https`, `control-plane`, `sample-sut` and `console` |
+| `runtimeImageDigests` | Object keyed by `keycloak`, `control-plane`, `sample-sut` and `console`. Each list contains any independently verified `sha256:…` runtime image digests for the reviewed pin and target platform. An empty list requires the running container to report the selected pin's digest. |
+| `laptopCASha256` | SHA-256 of the exact approved laptop Gateway public CA bundle |
+
+Run the local check before contacting the cluster. Expect `status: preview`
+and the approved preparation checkpoint and workload approval digests.
+
+```bash
+uv run --locked --offline python -m scripts.named_install --stage workload \
+  --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+  --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+  --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --handoff "$CHECKOUT_HANDOFF" \
+  --substrate-checkpoint "$CHECKOUT_SUBSTRATE_CHECKPOINT" \
+  --prior-checkpoint "$CHECKOUT_PREPARATION_CHECKPOINT" \
+  --workload-approval "$CHECKOUT_WORKLOAD_APPROVAL"
+```
+
+After separately authorized Argo CD sync, wait for the five workload
+Applications to reconcile their pinned sources. Keep the two retained
+datastores and the verified preparation results. The verifier checks the
+selected Deployments, their single current Ready Pods and Service endpoints,
+and the current Cilium Gateway, three HTTPRoutes and Console BackendTLSPolicy.
+Its Kubernetes permissions are limited to the required reads of the named
+Applications, workloads, Pods, Services, EndpointSlices, retained resources,
+Gateway API objects and public trust ConfigMaps, along with the substrate
+read permissions.
+
+On the laptop, resolve `issuer.checkout-439.test`, `api.checkout-439.test`
+and `console.checkout-439.test` exclusively to `127.0.0.1` through the
+normal resolver. The verifier requires Linux `getent`, Helm for offline
+rendering and an OpenSSL-backed curl 7.88 or later for bounded HTTPS and
+certificate observations. It uses the approved public CA, the original
+hostnames and port `18459`, and the verified loopback address. It expects
+issuer discovery with the exact issuer, the protected API's HTTP 401 Bearer
+challenge for the synthetic Run ID, and an HTTP 200 named Console session.
+
+The Console owner separately obtains approval to use `pods/exec` in the
+selected Console container. Set `CHECKOUT_CONSOLE_POD` to the current
+Console Pod name and `CHECKOUT_GATEWAY_PRIVATE_ADDRESS` to
+`capabilities.network.listener.privateAddress` from the exact approved
+Infrastructure qualification receipt. The approved checkout context and UID
+are `CHECKOUT_CONTEXT` and `CHECKOUT_CLUSTER_UID`. Once the owner has
+approval, capture the live issuer and API observations. The probe reads the
+two public CA files through the same file paths the Console process uses
+and rechecks the Pod UID and container ID before reporting evidence.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  kube=(kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" --request-timeout=8s)
+  test "$CHECKOUT_CONTEXT" = kind-perfeng-checkout-439
+  test "$("${kube[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$CHECKOUT_CLUSTER_UID"
+
+  pod_identity() {
+    "${kube[@]}" -n perf-platform get pod "$CHECKOUT_CONSOLE_POD" -o json |
+      jq -cer '
+        select(.metadata.deletionTimestamp == null and .status.phase == "Running")
+        | . as $pod
+        | [.status.containerStatuses[] | select(.name == "console" and .ready and .state.running)] as $running
+        | select(($running | length) == 1)
+        | select(($pod.metadata.uid | type) == "string" and ($running[0].containerID | type) == "string")
+        | {podName: $pod.metadata.name, podUID: $pod.metadata.uid, containerID: $running[0].containerID}
+      '
+  }
+  before=$(pod_identity)
+  checks=$(timeout --kill-after=2s 20s "${kube[@]}" -n perf-platform exec -i \
+    "$CHECKOUT_CONSOLE_POD" -c console -- node - "$CHECKOUT_GATEWAY_PRIVATE_ADDRESS" \
+    < scripts/named_console_probe.cjs)
+  test "$(pod_identity)" = "$before"
+  test "$("${kube[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$CHECKOUT_CLUSTER_UID"
+  jq -n --argjson console "$before" --argjson checks "$checks" '{$console, $checks}'
+)
+```
+
+Use the observations to prepare a private Console connectivity receipt.
+Copy the seven preparation binding fields above and the
+`preparationCheckpointSha256` and `owner` fields from workload approval.
+Then add these fields.
+
+| Additional Console receipt fields | Value |
+| --- | --- |
+| `workloadApprovalSha256`, `outcome` | SHA-256 of the exact workload approval bytes and `verified` |
+| `console` | Observed `podName`, `podUID` and `containerID` plus the current Console `deploymentUID` verified through the Pod's owning ReplicaSet |
+| `gateway` | Current named Gateway `uid`, `generation` and approved `privateAddress` |
+| `trust` | Current Console trust ConfigMap `uid` and the observed mounted-file digests as `issuerCASha256` and `apiCASha256` |
+| `checks` | Object with `issuer` and `api`. For each check retain `url`, `status`, `peerAddress`, `certificateSha256` and a `route` object containing the selected HTTPRoute's current `uid` and `generation`. The two `caSha256` values belong in `trust`. |
+
+Keep the owner receipt outside Git. Repeat the owner probe after a change to
+the Pod, container, endpoint or trust input. If Console's CA ConfigMap changes,
+the mounted `subPath` files must also match its current bytes. Obtain an
+approved Console rollout if the mounted files still contain the prior trust.
+[Console runtime and mounted files](https://github.com/stanimirivanov/perfeng-console/blob/b06f4a6f0e78eff696043b788b788d87344e3bdf/docs/development/named-console-image.md#runtime-inputs)
+[Cilium Gateway API](https://github.com/cilium/cilium/tree/v1.20.3/operator/pkg/gateway-api)
+
+Use the same read-only live command for first verification and resume. Set
+`CHECKOUT_WORKLOAD_CHECKPOINT` to an unused path in the private handoff,
+`CHECKOUT_LAPTOP_CA` to the approved Gateway public CA bundle,
+and `CHECKOUT_CONSOLE_CONNECTIVITY` to the current Console owner's receipt.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  uv run --locked --offline python -m scripts.named_install --stage workload \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --handoff "$CHECKOUT_HANDOFF" \
+    --substrate-checkpoint "$CHECKOUT_SUBSTRATE_CHECKPOINT" \
+    --prior-checkpoint "$CHECKOUT_PREPARATION_CHECKPOINT" \
+    --workload-approval "$CHECKOUT_WORKLOAD_APPROVAL" \
+    --laptop-ca "$CHECKOUT_LAPTOP_CA" --console-connectivity "$CHECKOUT_CONSOLE_CONNECTIVITY" \
+    --checkpoint "$CHECKOUT_WORKLOAD_CHECKPOINT" \
+    --execute --kubeconfig "$CHECKOUT_KUBECONFIG"
+)
+```
+
+Expect `status: completed` and `expectedResult: ready-for-authenticated-walkthrough`
+in a new private checkpoint. It records the previous checkpoint and approval
+digests, current workload and route identities, and public TLS evidence.
+Keep earlier checkpoints on any refusal. Repeat verification with current
+owner evidence and a new output path before the authenticated walkthrough.
+[Workload readiness refusals](troubleshooting.md#named-install-workload-readiness-refusals)
 
 `make verify` checks the book renderer, preparation order, checkpoints and
 resume commands against a fixture-owned loopback API and pinned kubectl. The

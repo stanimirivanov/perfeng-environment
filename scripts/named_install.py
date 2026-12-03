@@ -12,6 +12,7 @@ import yaml
 from . import gitops
 from . import named_install_preparation as preparation
 from . import named_install_substrate as substrate
+from . import named_install_workload as workload
 from .control_plane_release import (
     REVISION,
     ROOT,
@@ -22,7 +23,7 @@ from .control_plane_release import (
 )
 
 
-def preview(args: argparse.Namespace) -> tuple[substrate.Approval, dict, str | None]:
+def preview(args: argparse.Namespace) -> tuple[substrate.Approval, str | None]:
     """Verify the bound inputs before consuming a kubeconfig or making an API request."""
     revision = string(args.revision, REVISION, "approved Environment revision")
     if git(ROOT, "rev-parse", "HEAD").decode("ascii").strip() != revision:
@@ -37,24 +38,25 @@ def preview(args: argparse.Namespace) -> tuple[substrate.Approval, dict, str | N
     approval = substrate.approved_inputs(
         args.checkout_binding, args.evidence_dir, root, profile, fingerprint, lock_sha
     )
-    checkpoint = approval.checkpoint()
     prior_digest = None
-    if args.stage == "preparation" and args.prior_checkpoint is None:
-        raise ValueError("Preparation requires a completed substrate checkpoint")
-    if args.prior_checkpoint is not None:
-        prior, prior_digest = substrate.record(
-            args.prior_checkpoint, "prior Named Install Checkpoint"
-        )
+    substrate_path = (
+        args.substrate_checkpoint if args.stage == "workload" else args.prior_checkpoint
+    )
+    if args.stage != "substrate" and substrate_path is None:
+        raise ValueError("Later stages require a completed substrate checkpoint")
+    if substrate_path is not None:
+        prior, prior_digest = substrate.record(substrate_path, "prior Named Install Checkpoint")
+        checkpoint = approval.checkpoint()
         message = "Prior Named Install Checkpoint differs from the approved substrate inputs"
         if set(prior) != set(checkpoint):
             raise ValueError(message)
         substrate.require_fields(prior, checkpoint, message)
-    return approval, checkpoint, prior_digest
+    return approval, prior_digest
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", required=True, choices=["substrate", "preparation"])
+    parser.add_argument("--stage", required=True, choices=["substrate", "preparation", "workload"])
     parser.add_argument("--action", choices=["verify", "submit", "resolve", "transfer"])
     parser.add_argument("--handoff", type=Path)
     parser.add_argument("--installer")
@@ -72,6 +74,10 @@ def main() -> int:
     parser.add_argument("--infrastructure-root", required=True, type=Path)
     parser.add_argument("--evidence-dir", required=True, type=Path)
     parser.add_argument("--prior-checkpoint", type=Path)
+    parser.add_argument("--substrate-checkpoint", type=Path)
+    parser.add_argument("--workload-approval", type=Path)
+    parser.add_argument("--laptop-ca", type=Path)
+    parser.add_argument("--console-connectivity", type=Path)
     parser.add_argument("--execute", action="store_true", help="Enable bounded live reads")
     parser.add_argument("--kubeconfig", type=Path)
     args = parser.parse_args()
@@ -83,10 +89,21 @@ def main() -> int:
             raise ValueError(
                 "Live observation requires both --execute and the dedicated --kubeconfig"
             )
-        approval, checkpoint, prior_digest = preview(args)
+        if args.stage != "workload" and (
+            args.substrate_checkpoint is not None
+            or args.workload_approval is not None
+            or args.laptop_ca is not None
+            or args.console_connectivity is not None
+        ):
+            raise ValueError("Workload options require --stage workload")
+        approval, prior_digest = preview(args)
         if args.stage == "preparation":
             assert prior_digest is not None
             print(json.dumps(preparation.run(args, approval, prior_digest), sort_keys=True))
+            return 0
+        if args.stage == "workload":
+            assert prior_digest is not None
+            print(json.dumps(workload.run(args, approval, prior_digest), sort_keys=True))
             return 0
         if any(
             value is not None
@@ -105,6 +122,7 @@ def main() -> int:
             )
         ):
             raise ValueError("Preparation options require --stage preparation")
+        checkpoint = approval.checkpoint()
         if args.execute:
             substrate.verify_live(args.kubeconfig, approval)
             result = checkpoint

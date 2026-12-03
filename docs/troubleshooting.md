@@ -2327,6 +2327,26 @@ policy bytes and evidence through the restricted reader if the read scope,
 size or digest differs. Save a newly completed checkpoint at an unused path
 inside the handoff. [Preparation guide](named-checkout-preview.md#verify-named-foundations-and-preparation)
 
+### Named install workload readiness refusals
+
+- For a missing or changed preparation record, compare its exact digest and
+  seven Job results with the approved handoff and workload approval. Preserve
+  the journal, approvals and completed records. Get a fresh completed
+  preparation checkpoint and approval if a datastore Pod or container changes.
+- On a denied Kubernetes read, wrong cluster UID, changed datastore owner or
+  readiness refusal, have Operations verify the bound target and send the
+  first failing resource to its owner. An Application must report the locked
+  sources and current health. Check Deployment generation, current Pod and
+  EndpointSlice ownership, and current Cilium listener, route and BackendTLS
+  conditions before trying again.
+- On a laptop HTTPS refusal, check the normal resolver's loopback result,
+  the selected Gateway listener and exact approved CA. Confirm issuer discovery,
+  the API's 401 Bearer response, and the Console's named session.
+- Check the Console receipt against the current Pod, container, Gateway route
+  and trust ConfigMap. If those identities, mounted CA bytes or serving
+  certificates change, repeat the separately authorized probe with the Console
+  owner. Use an unused path for the next checkpoint. [Workload readiness guide](named-checkout-preview.md#verify-named-workload-readiness)
+
 ### Named checkout fixture refusals
 
 - If the Bash renderer refuses a clean revision, verify that the local checkout
