@@ -1,17 +1,13 @@
 """Exercise the named checkout preparation guide at its command boundaries."""
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
 import tempfile
-import threading
 import unittest
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import yaml
 
@@ -25,10 +21,18 @@ from tests.named_checkout_book import (
     make_review,
     run_bash,
 )
+from tests.named_checkout_kube_api import CONFIGMAPS, NAMESPACE, UID, kubeconfig, kubernetes_api
 
-NAMESPACE = "/api/v1/namespaces/kube-system"
-UID = "da03a7d6-086b-4b54-a823-2f1e67bf7ef0"
 KUBECTL_SHA256 = "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
+JOB_WAITS = {
+    "bucket": "200s",
+    "keycloak-database": "260s",
+    "database-roles": "260s",
+    "migration": "200s",
+    "schema-qualification": "200s",
+    "runtime-grants": "200s",
+    "execution-registry": "260s",
+}
 
 
 def pinned_kubectl() -> Path:
@@ -65,76 +69,35 @@ def gnu_timeout() -> Path:
     raise ValueError("requires GNU timeout on PATH as timeout, gtimeout or gnutimeout")
 
 
-@contextmanager
-def kubernetes_api():
-    requests = []
-    discovery = {
-        "/api": {"kind": "APIVersions", "apiVersion": "v1", "versions": ["v1"]},
-        "/apis": {"kind": "APIGroupList", "apiVersion": "v1", "groups": []},
-        "/api/v1": {
-            "kind": "APIResourceList",
-            "apiVersion": "v1",
-            "groupVersion": "v1",
-            "resources": [
-                {"name": "namespaces", "namespaced": False, "kind": "Namespace", "verbs": ["get"]}
-            ],
-        },
-        NAMESPACE: {
-            "kind": "Namespace",
-            "apiVersion": "v1",
-            "metadata": {"name": "kube-system", "uid": UID},
-        },
-    }
-
-    class Kubernetes(BaseHTTPRequestHandler):
-        def do_GET(self):
-            path = urlsplit(self.path).path
-            requests.append(path)
-            document = discovery.get(path)
-            self.send_response(200 if document is not None else 404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(document).encode("utf-8"))
-
-        def log_message(self, format, *args):
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Kubernetes) as server:
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}", requests
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
-
-
-def kubeconfig(path: Path, endpoint: str) -> str:
-    # The current context selects a different API even in the dedicated file.
-    path.write_text(
-        json.dumps(
-            {
-                "apiVersion": "v1",
-                "kind": "Config",
-                "current-context": "other",
-                "clusters": [
-                    {"name": name, "cluster": {"server": server}}
-                    for name, server in (("reviewed", endpoint), ("other", f"{endpoint}/other"))
-                ],
-                "contexts": [
-                    {"name": name, "context": {"cluster": name, "user": "fixture"}}
-                    for name in ("reviewed", "other")
-                ],
-                "users": [{"name": "fixture", "user": {}}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    return str(path)
-
-
 class NamedCheckoutBookTests(unittest.TestCase):
-    def test_preparation_fences_are_valid_bash(self):
+    @contextmanager
+    def kubectl_fixture(self, *, uncertain_create: bool = False):
+        try:
+            kubectl, timeout = pinned_kubectl(), gnu_timeout()
+        except ValueError as error:
+            if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
+                self.fail(str(error))
+            self.skipTest(str(error))
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            kubernetes_api(uncertain_create=uncertain_create) as (endpoint, requests),
+        ):
+            private = Path(temporary)
+            (private / "kubectl").symlink_to(kubectl)
+            (private / "timeout").symlink_to(timeout)
+            env = {
+                "PATH": os.pathsep.join((str(private), os.environ.get("PATH", os.defpath))),
+                "HOME": str(private),
+                "CHECKOUT_KUBECONFIG": kubeconfig(private / "dedicated.json", endpoint),
+                "CHECKOUT_CONTEXT": "reviewed",
+                "CHECKOUT_API_ENDPOINT": endpoint,
+                "CHECKOUT_CLUSTER_UID": UID,
+                "KUBECONFIG": kubeconfig(private / "ambient.json", f"{endpoint}/ambient"),
+                "KUBECACHEDIR": str(private / "cache"),
+            }
+            yield private, env, requests
+
+    def test_named_guide_fences_are_valid_bash(self):
         for block in book_blocks("bash"):
             with self.subTest(first_line=block.splitlines()[0]):
                 result = subprocess.run(
@@ -217,32 +180,18 @@ class NamedCheckoutBookTests(unittest.TestCase):
             self.assertNotIn("kind:", rendered)
 
     def test_book_preflight_checks_the_dedicated_context_endpoint_and_uid(self):
-        try:
-            kubectl, timeout = pinned_kubectl(), gnu_timeout()
-        except ValueError as error:
-            if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
-                self.fail(str(error))
-            self.skipTest(str(error))
         [preflight] = [block for block in book_blocks("bash") if "observed_uid=" in block]
-        with tempfile.TemporaryDirectory() as temporary, kubernetes_api() as (endpoint, requests):
-            private = Path(temporary)
-            (private / "kubectl").symlink_to(kubectl)
-            (private / "timeout").symlink_to(timeout)
-            env = {
-                "PATH": os.pathsep.join((str(private), os.environ.get("PATH", os.defpath))),
-                "CHECKOUT_KUBECONFIG": kubeconfig(private / "dedicated.json", endpoint),
-                "CHECKOUT_CONTEXT": "reviewed",
-                "CHECKOUT_API_ENDPOINT": endpoint,
-                "CHECKOUT_CLUSTER_UID": UID,
-                "KUBECONFIG": kubeconfig(private / "ambient.json", f"{endpoint}/ambient"),
-                "KUBECACHEDIR": str(private / "cache"),
-            }
+        with self.kubectl_fixture() as (_, env, requests):
+            endpoint = env["CHECKOUT_API_ENDPOINT"]
             accepted = run_bash(preflight, ROOT, **env)
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
             self.assertIn("API endpoint and kube-system UID match", accepted.stdout)
-            self.assertEqual(requests.count(NAMESPACE), 1)
+            self.assertEqual([request.path for request in requests].count(NAMESPACE), 1)
             self.assertTrue(
-                all(path in {"/api", "/apis", "/api/v1", NAMESPACE} for path in requests)
+                all(
+                    request.path in {"/api", "/apis", "/api/v1", "/apis/batch/v1", NAMESPACE}
+                    for request in requests
+                )
             )
 
             observed = list(requests)
@@ -256,4 +205,184 @@ class NamedCheckoutBookTests(unittest.TestCase):
             wrong_uid = run_bash(preflight, ROOT, **(env | {"CHECKOUT_CLUSTER_UID": "unapproved"}))
             self.assertNotEqual(wrong_uid.returncode, 0)
             self.assertIn("different kube-system UID", wrong_uid.stderr)
-            self.assertEqual(requests.count(NAMESPACE), 2)
+            self.assertEqual([request.path for request in requests].count(NAMESPACE), 2)
+
+    def test_book_creates_the_reviewed_immutable_configmap(self):
+        [create] = [
+            block
+            for block in book_blocks("bash")
+            if 'create -f "$CHECKOUT_REVIEW_DIR/configmaps.yaml"' in block
+        ]
+        with self.kubectl_fixture() as (private, env, requests):
+            review_dir = private / "review"
+            review_dir.mkdir()
+            review = make_review(review_dir)
+            [configmap] = review["configmaps"]
+            result = run_bash(
+                create,
+                ROOT,
+                CHECKOUT_REVIEW_DIR=str(review_dir),
+                **env,
+            )
+            self.assertEqual(result.returncode, 0, f"{result.stderr}\nAPI requests: {requests}")
+            self.assertIn(f"configmap/{configmap['metadata']['name']} created", result.stdout)
+            [submitted] = [request for request in requests if request.method == "POST"]
+            self.assertEqual(submitted.path, CONFIGMAPS)
+            self.assertEqual(submitted.body, configmap)
+            self.assertEqual(submitted.query.get("timeout"), ["10s"])
+
+    def test_book_submits_and_observes_each_named_job(self):
+        [create] = [block for block in book_blocks("bash") if "$PREPARATION_STEP.yaml" in block]
+        [observe] = [
+            block for block in book_blocks("bash") if "wait --for=condition=complete" in block
+        ]
+        self.assertNotEqual(
+            create, observe, "The operator needs the Job identity before observation"
+        )
+        with self.kubectl_fixture() as (private, env, requests):
+            review_dir = private / "review"
+            review_dir.mkdir()
+            review = make_review(review_dir)
+            for step, wait in JOB_WAITS.items():
+                with self.subTest(step=step):
+                    namespace = (
+                        "perf-generators" if step == "execution-registry" else "perf-platform"
+                    )
+                    job_env = {
+                        **env,
+                        "CHECKOUT_REVIEW_DIR": str(review_dir),
+                        "PREPARATION_STEP": step,
+                        "PREPARATION_NAMESPACE": namespace,
+                        "PREPARATION_WAIT": wait,
+                    }
+                    start = len(requests)
+                    submitted = run_bash(create, ROOT, **job_env)
+                    self.assertEqual(
+                        submitted.returncode,
+                        0,
+                        f"{submitted.stderr}\nAPI requests: {requests[start:]}",
+                    )
+                    job_name, job_uid = submitted.stdout.strip().split("\t")
+                    [job] = review[step]
+                    self.assertTrue(job_name.startswith(job["metadata"]["generateName"]))
+                    self.assertTrue(job_uid)
+
+                    observed = run_bash(observe, ROOT, PREPARATION_JOB=job_name, **job_env)
+                    job_requests = requests[start:]
+                    self.assertEqual(
+                        observed.returncode,
+                        0,
+                        f"{observed.stderr}\nAPI requests: {job_requests}",
+                    )
+                    completion, _, evidence = observed.stdout.partition("\n")
+                    self.assertEqual(completion, f"job.batch/{job_name} condition met")
+                    pod_yaml, marker, logs = evidence.partition("\nfixture verified ")
+                    self.assertTrue(marker)
+                    [pod] = yaml.safe_load(pod_yaml)["items"]
+                    [owner] = pod["metadata"]["ownerReferences"]
+                    self.assertEqual(
+                        (owner["kind"], owner["name"], owner["uid"]), ("Job", job_name, job_uid)
+                    )
+                    self.assertTrue(pod["metadata"]["uid"])
+                    containers = job["spec"]["template"]["spec"]["containers"]
+                    self.assertEqual(
+                        {status["imageID"] for status in pod["status"]["containerStatuses"]},
+                        {container["image"] for container in containers},
+                    )
+                    self.assertCountEqual(
+                        (marker.strip("\n") + logs).splitlines(),
+                        [f"fixture verified {container['name']}" for container in containers],
+                    )
+                    [created] = [request for request in job_requests if request.method == "POST"]
+                    self.assertEqual(created.path, f"/apis/batch/v1/namespaces/{namespace}/jobs")
+                    self.assertEqual(created.body, job)
+                    self.assertEqual(created.query.get("timeout"), ["10s"])
+                    wait_duration = {"200s": "3m20s", "260s": "4m20s"}[wait]
+                    self.assertTrue(
+                        any(
+                            request.path == f"{created.path}/{job_name}"
+                            and request.query.get("timeout") == [wait_duration]
+                            for request in job_requests
+                        ),
+                        job_requests,
+                    )
+                    pods = f"/api/v1/namespaces/{namespace}/pods"
+                    self.assertTrue(
+                        any(
+                            request.path == pods
+                            and request.query.get("labelSelector")
+                            == [f"batch.kubernetes.io/job-name={job_name}"]
+                            and request.query.get("timeout") == ["10s"]
+                            for request in job_requests
+                        ),
+                        job_requests,
+                    )
+                    log_reads = [
+                        request for request in job_requests if request.path.endswith("/log")
+                    ]
+                    self.assertEqual(
+                        [request.path for request in log_reads],
+                        [f"{pods}/{pod['metadata']['name']}/log"] * len(containers),
+                    )
+                    self.assertTrue(
+                        all(
+                            request.query.get("tailLines") == ["80"]
+                            and request.query.get("timeout") == ["10s"]
+                            for request in log_reads
+                        ),
+                    )
+
+    def test_book_creation_checkpoint_stops_on_an_uncertain_job_create(self):
+        [create] = [block for block in book_blocks("bash") if "$PREPARATION_STEP.yaml" in block]
+        [observe] = [
+            block for block in book_blocks("bash") if "wait --for=condition=complete" in block
+        ]
+        with self.kubectl_fixture(uncertain_create=True) as (private, env, requests):
+            review_dir = private / "review"
+            review_dir.mkdir()
+            make_review(review_dir)
+            # Model the operator checkpoint with a shell guard before any subsequent action.
+            sequence = (
+                f"if ! confirmation=$(\n{create}); then exit 1; fi\n"
+                "IFS=$'\\t' read -r PREPARATION_JOB PREPARATION_JOB_UID <<< \"$confirmation\"\n"
+                '[[ -n "$PREPARATION_JOB" && -n "$PREPARATION_JOB_UID" ]]\n'
+                f"{observe}\nPREPARATION_STEP=migration\n{create}"
+            )
+            result = run_bash(
+                sequence,
+                ROOT,
+                CHECKOUT_REVIEW_DIR=str(review_dir),
+                PREPARATION_STEP="database-roles",
+                PREPARATION_NAMESPACE="perf-platform",
+                PREPARATION_WAIT="260s",
+                **env,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fixture could not confirm Job creation", result.stderr)
+            self.assertEqual(result.stdout, "")
+            jobs_path = "/apis/batch/v1/namespaces/perf-platform/jobs"
+            actions = [request for request in requests if "/namespaces/" in request.path]
+            self.assertEqual(
+                [(request.method, request.path) for request in actions], [("POST", jobs_path)]
+            )
+
+    def test_book_observation_stops_if_the_confirmed_job_is_missing(self):
+        [observe] = [
+            block for block in book_blocks("bash") if "wait --for=condition=complete" in block
+        ]
+        with self.kubectl_fixture() as (_, env, requests):
+            result = run_bash(
+                f"set +e\n{observe}",
+                ROOT,
+                PREPARATION_JOB="retained-fixture-job",
+                PREPARATION_NAMESPACE="perf-platform",
+                PREPARATION_WAIT="200s",
+                **env,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(
+                ("GET", "/apis/batch/v1/namespaces/perf-platform/jobs/retained-fixture-job"),
+                [(request.method, request.path) for request in requests],
+            )
+            self.assertFalse(any("/pods" in request.path for request in requests), requests)

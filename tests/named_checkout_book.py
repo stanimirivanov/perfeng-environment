@@ -25,11 +25,9 @@ STEPS = ("configmaps", "bucket", *DATABASE_STEPS, "execution-registry")
 
 def book_blocks(language: str) -> list[str]:
     guide = GUIDE.read_text(encoding="utf-8")
-    _, section = guide.split("## Run the named native preparation Jobs\n", 1)
-    section = section.split("\n## ", 1)[0]
-    blocks = re.findall(rf"^```{language}\n(.*?)^```$", section, flags=re.MULTILINE | re.DOTALL)
+    blocks = re.findall(rf"^```{language}\n(.*?)^```$", guide, flags=re.MULTILINE | re.DOTALL)
     if not blocks:
-        raise AssertionError(f"No {language} blocks found in the named preparation guide")
+        raise AssertionError(f"No {language} blocks found in the named checkout guide")
     return blocks
 
 

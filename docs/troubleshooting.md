@@ -2282,10 +2282,15 @@ record alone cannot establish that Argo CD accepted the operation.
 
 - If the Bash renderer refuses a clean revision, verify that the local checkout
   has the native source revision from the named graph and the exact Deployment
-  Lock. The loopback test needs Bash, GNU `timeout` and the checksum-verified
+  Lock. The loopback tests need Bash, GNU `timeout` and the checksum-verified
   kubectl v1.35.0 Linux AMD64 binary from workspace CI. A local skip identifies
-  the missing or incompatible tool. CI requires the test and fails if a
+  the missing or incompatible tool. CI requires these tests and fails if a
   prerequisite is unavailable.
+- If a named Job creation returns an error or the Job name and UID are
+  uncertain, stop before running the observation block or submitting another
+  Job. The observation block stops if the wait or a later read fails. Keep the
+  existing Job and record the confirmed observations for recovery review.
+  [Named Job recovery](named-checkout-preview.md#run-the-named-native-preparation-jobs)
 - If the isolated database check cannot start, confirm the local Docker engine,
   both exact Linux AMD64 digests, and OpenSSL. For a database refusal, inspect the
   named stage and tested revision in CI before changing fixture inputs. The

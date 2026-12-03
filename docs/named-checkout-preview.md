@@ -346,24 +346,33 @@ Kubernetes API token. Verify each Job completed before submitting the next.
 | `runtime-grants` | `perf-platform`, schema qualified | 180 s | Reviewed database privileges verified in one transaction. Inspect actual privileges on a failed or uncertain run before choosing recovery. |
 | `execution-registry` | `perf-generators`, owned execution-registry pull Secret | 240 s | Both containers report the expected k6 and Analysis digests. Verify pull access separately on the fresh target. |
 
-Set `PREPARATION_STEP` and `PREPARATION_NAMESPACE` from the row. This command
-returns the Job name and UID. Set `PREPARATION_JOB` to the returned name and
-`PREPARATION_WAIT` to `200s` or `260s` according to the deadline.
+Set `PREPARATION_STEP` and `PREPARATION_NAMESPACE` from the row. Create the
+Job and record the returned name and UID.
 
 ```bash
 kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
   --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s create \
   -f "$CHECKOUT_REVIEW_DIR/$PREPARATION_STEP.yaml" \
   -o jsonpath='{.metadata.name}{"\t"}{.metadata.uid}{"\n"}'
-kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-  --namespace "$PREPARATION_NAMESPACE" --request-timeout="$PREPARATION_WAIT" \
-  wait --for=condition=complete --timeout="$PREPARATION_WAIT" "job/$PREPARATION_JOB"
-kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-  --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s \
-  get pods -l "batch.kubernetes.io/job-name=$PREPARATION_JOB" -o yaml
-kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-  --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s \
-  logs "job/$PREPARATION_JOB" --all-containers=true --tail=80
+```
+
+Continue only after a successful creation with a confirmed Job name and UID.
+Set `PREPARATION_JOB` to that name and `PREPARATION_WAIT` to `200s` for a 180 s
+deadline or `260s` for a 240 s deadline.
+
+```bash
+(
+  set -euo pipefail
+  kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
+    --namespace "$PREPARATION_NAMESPACE" --request-timeout="$PREPARATION_WAIT" \
+    wait --for=condition=complete --timeout="$PREPARATION_WAIT" "job/$PREPARATION_JOB"
+  kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
+    --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s \
+    get pods -l "batch.kubernetes.io/job-name=$PREPARATION_JOB" -o yaml
+  kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
+    --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s \
+    logs "job/$PREPARATION_JOB" --all-containers=true --tail=80
+)
 ```
 
 Verify each Pod's owner reference matches the observed Job UID. Record the
@@ -387,12 +396,16 @@ Verify all 498 bytes and SHA-256
 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`
 before syncing Control Plane.
 
-`make verify` checks the preparation guide's Bash syntax, executes its renderer
-against the exact Deployment Lock, and exercises target refusals against a
-synthetic loopback API when the pinned kubectl and GNU `timeout` are available.
-CI requires the loopback check. `make named-checkout-database-check` runs the
-rendered database Jobs and their TLS refusals with synthetic credentials and
-certificate trust on an internal Docker network. CI records the tested
+`make verify` checks all Bash fences and executes the preparation renderer
+against the exact Deployment Lock. When the pinned kubectl and GNU `timeout`
+are available, it exercises target refusals, ConfigMap creation, and all seven
+Job submissions, completion checks, Pod owner references and logs against a
+synthetic loopback API. The fixture also exercises an uncertain creation and a
+missing Job. CI requires the loopback checks.
+
+`make named-checkout-database-check` runs the rendered database Jobs and their
+TLS refusals with synthetic credentials and certificate trust on an internal
+Docker network. CI records the tested
 Environment commit, lock SHA-256 and exact database images in the job summary.
 See the [fixture prerequisites](development/harness.md#named-checkout-preparation-fixtures) and
 [Native preparation review in #445].
