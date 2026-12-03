@@ -1,6 +1,7 @@
 """Serve fixture-owned responses for the named checkout kubectl commands."""
 
 import json
+import ssl
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -108,7 +109,12 @@ def complete_job(
 
 
 @contextmanager
-def kubernetes_api(*, uncertain_create: bool = False):
+def kubernetes_api(
+    *,
+    uncertain_create: bool = False,
+    tls: ssl.SSLContext | None = None,
+    responses: dict[str, tuple[int, dict | str | None]] | None = None,
+):
     requests: list[Request] = []
     reads: dict[tuple[str, str], dict[str, Any] | str] = {}
     batch_version = {"groupVersion": "batch/v1", "version": "v1"}
@@ -164,6 +170,13 @@ def kubernetes_api(*, uncertain_create: bool = False):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
             requests.append(Request("GET", url.path, query))
+            if responses is not None and url.path in responses:
+                status, value = responses[url.path]
+                if isinstance(value, str):
+                    self.respond(status, value.encode("utf-8"), "text/plain")
+                else:
+                    self.write_json(status, value)
+                return
             selector = next(
                 (
                     query[key][0]
@@ -222,6 +235,13 @@ def kubernetes_api(*, uncertain_create: bool = False):
             else:
                 self.write_json(404, None)
 
+        def unexpected_write(self):
+            url = urlsplit(self.path)
+            requests.append(Request(self.command, url.path, parse_qs(url.query)))
+            self.write_json(405, None)
+
+        do_DELETE = do_PATCH = do_PUT = unexpected_write
+
         def write_json(self, status: int, document):
             self.respond(status, json.dumps(document).encode("utf-8"), "application/json")
 
@@ -236,10 +256,13 @@ def kubernetes_api(*, uncertain_create: bool = False):
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Kubernetes) as server:
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}", requests
+            endpoint = f"127.0.0.1:{server.server_port}"
+            yield (f"https://{endpoint}" if tls else f"http://{endpoint}"), requests
         finally:
             server.shutdown()
             thread.join(timeout=5)

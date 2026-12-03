@@ -44,6 +44,11 @@ def run_bash(source: str, checkout: Path, **variables: str) -> subprocess.Comple
         "CHECKOUT_CONTEXT",
         "CHECKOUT_API_ENDPOINT",
         "CHECKOUT_CLUSTER_UID",
+        "CHECKOUT_BINDING",
+        "CHECKOUT_SUBSTRATE_EVIDENCE",
+        "CHECKOUT_PRIOR_CHECKPOINT",
+        "CHECKOUT_FIRST_CHECKPOINT",
+        "CHECKOUT_NEXT_CHECKPOINT",
     ):
         env.pop(key, None)
     env.update({"UV_PROJECT_ENVIRONMENT": sys.prefix, "KUBECONFIG": os.devnull, **variables})

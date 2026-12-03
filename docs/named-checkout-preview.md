@@ -8,6 +8,7 @@
   checkout-only Runtime Input Package and the reviewed three-node kind profile.
 - Review the manual sync order and the private inputs before authorizing a
   new disposable target. Stage the reviewed sources and image first.
+- Verify and save the named install substrate checkpoint before root activation.
 - Render the native preparation Jobs offline. On the separately approved
   target, verify PostgreSQL TLS, prepare Keycloak's database, and qualify
   Control Plane's migration and grants before syncing workloads.
@@ -175,7 +176,7 @@ output. [Troubleshooting](troubleshooting.md#named-checkout-preview-refusals)
 
 | Review order | Check before the next stage |
 | --- | --- |
-| Root | Review the owner-bound kube-system UID, context, lock digest, source access and empty workload namespaces in a separately authorized preflight. |
+| Root | Complete the [substrate checkpoint](#verify-the-named-install-substrate) and review empty workload namespaces before separately authorized activation. |
 | PostgreSQL and SeaweedFS | Sync the reviewed foundation Applications. Wait for the PostgreSQL StatefulSet to be Ready and confirm the named TLS and ingress objects. Verify both StatefulSets' PVC ownership and the approved private bucket access. |
 | Preparation | Run the [named native preparation Jobs](#run-the-named-native-preparation-jobs) on the bound context. Complete the Keycloak database Job before Keycloak sync and the Control Plane schema and runtime-grant Jobs before Control Plane sync. |
 | Keycloak, Gateway, Control Plane and sample SUT | Verify the separate Keycloak database and issuer discovery. Confirm CI and named reader grants, HTTPS with trusted certificates, the selected API replica, and the sample SUT health. |
@@ -195,7 +196,7 @@ Kubernetes references so each owner can prepare and check the exact inputs.
 
 | Owner | Deliver and verify |
 | --- | --- |
-| Infrastructure and Operations | Register `perfeng/checkout-439` using the proposed target declaration. Review port availability, exact OpenTofu plan and SHA-256, three Ready nodes, dedicated context and the independently observed kube-system UID. Deliver scoped repo and image-pull credentials, including `perfeng-checkout-439-console-registry`, and the approved evidence checkpoint. |
+| Infrastructure and Operations | Register `perfeng/checkout-439` using the proposed target declaration. Review port availability, exact OpenTofu plan and SHA-256, three Ready nodes, dedicated context and the independently observed kube-system UID. Deliver scoped repo and image-pull credentials, including `perfeng-checkout-439-console-registry`, and the approved substrate inputs below. |
 | Database and storage | Deliver the PostgreSQL certificate, CA ConfigMap and separate database credentials described below. Verify the scoped SeaweedFS credentials and keep the datastore ownership evidence. |
 | Identity and Service | Deliver `perfeng-checkout-439-keycloak-realm/checkout-439-realm.json`, startup admin access, and `perfeng-checkout-439-named-admission` config and CA. Register separate login and delegation clients, the exact Console callback, PKCE S256 and same-subject delegation. Verify the CI binding, service administrator and named reader grants. |
 | Gateway and Console | Deliver Gateway TLS and the Keycloak trusted-proxy ConfigMap. Supply `perfeng-checkout-439-console-server-tls` with `tls.crt` and `tls.key`, the Gateway backend CA in `perfeng-checkout-439-console-backend-ca/ca.crt`, and the separate login and delegation Secrets with `private.pem` keys. Supply issuer and API trust in `perfeng-checkout-439-console-trust` as `issuer-ca.pem` and `control-plane-ca.pem`. |
@@ -205,6 +206,167 @@ SHA-256, Infrastructure profile fingerprint and observed cluster UID. The
 first review in [Environment #439](https://github.com/stanimirivanov/perfeng-environment/issues/439)
 covers the offline graph. The native preparation and independent operator
 qualification require their own verification evidence.
+
+## Verify the named install substrate
+
+Name one active installer in the private handoff. Transfer responsibility
+explicitly and have the incoming installer recheck the selected record before
+any later mutation. Follow [ADR 0079](adr/0079-bind-named-install-checkpoints.md)
+for the checkpoint boundaries.
+
+Use the approved clean Environment checkout at `ENV_REVISION` and stage the
+pinned Packaging and Infrastructure objects at `K8S_ROOT` and
+`INFRASTRUCTURE_ROOT`. Set `CHECKOUT_SUBSTRATE_EVIDENCE` to a private directory
+outside Git containing the owner's exact `substrate-qualification.json` and
+`bootstrapped.json` from the Infrastructure registration, plus
+`argo-source-access.json` from the Argo CD owner. Keep the provider records
+intact, including `privateAccess`, in the private handoff. They attest the
+qualified network and `standard` storage, and the reviewed Argo CD bootstrap
+on `perfeng/checkout-439`.
+
+Set `CHECKOUT_BINDING` to the owner's approved binding JSON. The owner records
+the independently observed `kube-system` UID and dedicated HTTPS loopback API
+endpoint. Include all of these fields, using exact raw-file SHA-256 values for
+the receipt digests and lower-case hashes without a `sha256:` prefix.
+
+| Field | Approved value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `environmentRevision` | Full approved `ENV_REVISION` |
+| `deploymentLockSha256` | Exact published Deployment Lock SHA-256 above |
+| `profileFingerprint` | `a5fb296614ad57a19598edbbae0c8754d69d1094ca89f1d1ffa46cf6d6ee585d` from the pinned checkout bundle |
+| `clusterName` | `perfeng-checkout-439` |
+| `clusterUID` | Independently observed `kube-system` Namespace UID |
+| `apiServer` | The approved `https://127.0.0.1:<port>` or equivalent IPv6 loopback endpoint |
+| `receiptSha256` | Object with digests for `infrastructureQualification` (`substrate-qualification.json`), `infrastructureArgoBootstrap` (`bootstrapped.json`), and `argoSourceAccess` (`argo-source-access.json`) |
+
+### Obtain the Argo CD owner's evidence before root activation
+
+The separately authorized Argo CD owner verifies exact source access through
+the running Argo CD instance after the scoped repository credentials are in
+place. On the pinned Argo CD version, the owner can use the
+`RepositoryService.ListApps` GET at `/api/v1/repositories/{repo}/apps`, with
+the exact repository URL encoded as a path segment, the full `revision`, and
+the authorized `appProject` and `appName`. The approved root uses `default`
+and `perfeng-checkout-439-root`. Use a TLS-verified authenticated Argo CD
+session whose authorized owner can read repositories and create or update the
+named Application in a project that allows the sources. The GET works before
+the Application exists. The installer verifier uses read permissions on the
+Kubernetes inspection objects listed below.
+[Pinned Argo CD API](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/server/repository/repository.proto)
+
+Require successful discovery of the indicated path from each exact revision
+and independently confirm a fresh fetch and checkout for the pair by the
+current repo-server. Argo CD can serve a cached result for this API, so stop
+if the owner cannot establish current source access from the private
+repo-server observations. A laptop fetch or a repository connectivity status
+alone is insufficient. Keep access tokens, logs and responses private.
+[Pinned repo-server discovery](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/reposerver/repository/repository.go#L234)
+
+| Git repository | Exact revision | Discovery path |
+| --- | --- | --- |
+| `https://github.com/stanimirivanov/perfeng-environment.git` | `ENV_REVISION` | `gitops/environments/checkout-439` |
+| `https://github.com/stanimirivanov/perfeng-environment.git` | `8a61a8e02733dc90214bc94eca9de36f7862a3ae` | `charts/seaweedfs` |
+| `https://github.com/stanimirivanov/perfeng-environment.git` | `d61a0724bbd682a790c49a80ed1392821ecdca6a` | `charts/postgres` |
+| `https://github.com/stanimirivanov/perfeng-k8s.git` | `8678185529e58226663d6d253b19c9423fed6e4e` | `charts/control-plane` |
+
+The owner supplies `argo-source-access.json` only after all four observations
+succeed. Include exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `target` | `perfeng/checkout-439` |
+| `environmentRevision`, `deploymentLockSha256`, `profileFingerprint`, `clusterUID` | Same values as the approved binding |
+| `repoServer` | Object with `deploymentUID`, integer `deploymentGeneration`, `podUID`, and the `containerID` of the running `argocd-repo-server` container that performed the reads |
+| `sources` | Array of four objects with only `repoURL` and `revision`, one per pair above |
+| `outcome` | `verified` |
+
+Refresh the owner evidence and approve a new binding if the credential or
+source access scope changes, or if the repo-server Deployment, Pod, or
+container identity changes. Keep earlier records and use first verification
+with the newly approved binding. The Infrastructure receipts must still cover
+that exact target, profile and revision.
+
+### Preview, verify, and resume
+
+Run the offline preview from the approved Environment checkout. Set
+`CHECKOUT_PRIOR_CHECKPOINT` to a selected record if you want to validate it
+offline as well. A successful response has `status` set to `preview`.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  prior=()
+  if [[ -n "${CHECKOUT_PRIOR_CHECKPOINT:-}" ]]; then
+    prior=(--prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT")
+  fi
+  uv run --locked --offline python -m scripts.named_install --stage substrate \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" "${prior[@]}"
+)
+```
+
+For live verification, set `CHECKOUT_KUBECONFIG` to the dedicated kubeconfig
+with the `kind-perfeng-checkout-439` context, embedded API CA, and static
+scoped token or client certificate and key. The verifier checks the bound
+endpoint, live `kube-system` UID, API readiness, exact three-node inventory
+and each node's Ready condition. It observes the Infrastructure-owned Argo CD
+namespace and seven workloads, then matches the repo-server Deployment,
+ReplicaSet, Ready Pod and container to the approved source-access evidence.
+It uses bounded Kubernetes GETs and reads no Secrets.
+
+Run the first live verification and save its completed checkpoint as a new
+private record. Set `CHECKOUT_FIRST_CHECKPOINT` to an unused path in the
+handoff. A successful invocation writes JSON with `status` set to `completed`,
+the approved revision, lock and binding digests, live cluster UID, last verified
+step, expected result and each approved receipt digest.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  temporary=$(mktemp -- "$(dirname -- "$CHECKOUT_FIRST_CHECKPOINT")/.substrate.XXXXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  uv run --locked --offline python -m scripts.named_install --stage substrate \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" \
+    --execute --kubeconfig "$CHECKOUT_KUBECONFIG" > "$temporary"
+  ln -T -- "$temporary" "$CHECKOUT_FIRST_CHECKPOINT"
+)
+```
+
+To resume, select the saved record as `CHECKOUT_PRIOR_CHECKPOINT` and set
+`CHECKOUT_NEXT_CHECKPOINT` to an unused path in the handoff. The same live
+checks run again and the prior record stays in place.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  temporary=$(mktemp -- "$(dirname -- "$CHECKOUT_NEXT_CHECKPOINT")/.substrate.XXXXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  uv run --locked --offline python -m scripts.named_install --stage substrate \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" \
+    --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
+    --execute --kubeconfig "$CHECKOUT_KUBECONFIG" > "$temporary"
+  ln -T -- "$temporary" "$CHECKOUT_NEXT_CHECKPOINT"
+)
+```
+
+Both capture blocks stage the completed output privately and create the
+requested record only if its path is unused. On any refusal, keep the
+existing records and stop at the reported condition. A completed substrate
+checkpoint allows review to continue at the root boundary. Root creation,
+Argo CD sync and Infrastructure bootstrap each require separate authorization.
+[Substrate refusals](troubleshooting.md#named-install-substrate-refusals)
 
 ## Run the named native preparation Jobs
 

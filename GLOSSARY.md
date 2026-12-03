@@ -25,5 +25,8 @@ Explicit selection of a verified release as the current environment identity.
 **Maintenance Checkpoint**
 Evidence of the reviewed paused state and required quiescence before a bounded release operation.
 
+**Named Install Checkpoint**
+Private evidence of the last verified step at a named-user checkout install boundary, tied to the approved **Environment Deployment** and observed cluster identity.
+
 **Proposal Route**
 Reviewed mapping from a configuration proposal type to the owning Git repository and path, including the associated publisher.

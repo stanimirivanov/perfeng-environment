@@ -2278,6 +2278,26 @@ record alone cannot establish that Argo CD accepted the operation.
   [Named Job recovery](named-checkout-preview.md#run-the-named-native-preparation-jobs)
 
 
+### Named install substrate refusals
+
+- If preview refuses the revision, lock, profile or binding, use the approved
+  Environment checkout, stage the exact Packaging and Infrastructure Git
+  objects, and ask Operations to confirm the private binding. A prior checkpoint
+  must match the binding, selected stage and approved receipt digests.
+- For a missing, changed or invalid Infrastructure receipt, get the exact
+  qualification and bootstrap records from the owner for the registered target.
+  For a refused Argo CD source-access receipt or a changed repo-server identity,
+  ask the Argo CD owner to verify all pinned source revisions again and approve
+  the new receipt. Preserve existing records during this review.
+- For an endpoint, UID, node or Argo CD readiness refusal, have Operations
+  compare the dedicated context and the current registered target with the
+  approved handoff before retrying. A denied or ambiguous read needs owner
+  review. The verifier withholds Kubernetes responses and command diagnostics
+  that could contain credentials.
+- If capture reports that the destination exists, keep that record and select
+  an unused path before retrying. Keep the same approved prior record for resume.
+  [Named substrate commands](named-checkout-preview.md#verify-the-named-install-substrate)
+
 ### Named checkout fixture refusals
 
 - If the Bash renderer refuses a clean revision, verify that the local checkout
