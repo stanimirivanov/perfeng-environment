@@ -596,7 +596,11 @@ def verify_live_identity(kube: LiveReads, binding: CheckoutBinding) -> None:
 
 def verify_live(path: Path, approval: Approval) -> None:
     """Confirm current target, topology, Argo CD readiness and receipt applicability."""
-    kube = LiveReads(path, approval.binding)
+    verify_observations(LiveReads(path, approval.binding), approval)
+
+
+def verify_observations(kube: LiveReads, approval: Approval) -> None:
+    """Recheck substrate with the dedicated API connection inputs used by the stage."""
     verify_live_identity(kube, approval.binding)
     if kube.get("/readyz", "Kubernetes API readiness").strip() != b"ok":
         raise ValueError("The checkout Kubernetes API is not Ready")

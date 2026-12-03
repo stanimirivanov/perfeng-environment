@@ -2300,6 +2300,28 @@ record alone cannot establish that Argo CD accepted the operation.
   an unused path before retrying. Keep the same approved prior record for resume.
   [Named substrate commands](named-checkout-preview.md#verify-the-named-install-substrate)
 
+### Named install preparation refusals
+
+Run offline preview with the completed substrate record, exact approved
+binding, revision and lock, and the authoritative private preparation
+handoff. Preserve the journal and owner receipts. A changed Argo CD
+Application, replaced PVC or PV, mismatched claim reference, or denied read
+requires the owner to validate the retained target before proceeding.
+
+If a Job create acknowledgement is uncertain, read `awaitingJob` and
+`journalSha256` in preview. Keep the Job and its external effects in place.
+Ask the responsible owner to confirm the exact existing Job or establish
+that the attempt created no Job and had no effects. Use the approved owner
+decision with the documented resolve command. A missing or failed
+acknowledged Job requires investigation of its retained effects. An
+inconclusive attempt blocks further submission and installer transfer.
+
+When all Jobs are verified, a TLS refusal needs a fresh DBA observation of
+the exact live endpoint, trusted CA and PostgreSQL identity. Obtain fresh
+policy bytes and evidence through the restricted reader if the read scope,
+size or digest differs. Save a newly completed checkpoint at an unused path
+inside the handoff. [Preparation guide](named-checkout-preview.md#verify-named-foundations-and-preparation)
+
 ### Named checkout fixture refusals
 
 - If the Bash renderer refuses a clean revision, verify that the local checkout

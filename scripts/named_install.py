@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from . import gitops
+from . import named_install_preparation as preparation
 from . import named_install_substrate as substrate
 from .control_plane_release import (
     REVISION,
@@ -21,7 +22,7 @@ from .control_plane_release import (
 )
 
 
-def preview(args: argparse.Namespace) -> tuple[substrate.Approval, dict]:
+def preview(args: argparse.Namespace) -> tuple[substrate.Approval, dict, str | None]:
     """Verify the bound inputs before consuming a kubeconfig or making an API request."""
     revision = string(args.revision, REVISION, "approved Environment revision")
     if git(ROOT, "rev-parse", "HEAD").decode("ascii").strip() != revision:
@@ -37,18 +38,34 @@ def preview(args: argparse.Namespace) -> tuple[substrate.Approval, dict]:
         args.checkout_binding, args.evidence_dir, root, profile, fingerprint, lock_sha
     )
     checkpoint = approval.checkpoint()
+    prior_digest = None
+    if args.stage == "preparation" and args.prior_checkpoint is None:
+        raise ValueError("Preparation requires a completed substrate checkpoint")
     if args.prior_checkpoint is not None:
-        prior, _ = substrate.record(args.prior_checkpoint, "prior Named Install Checkpoint")
+        prior, prior_digest = substrate.record(
+            args.prior_checkpoint, "prior Named Install Checkpoint"
+        )
         message = "Prior Named Install Checkpoint differs from the approved substrate inputs"
         if set(prior) != set(checkpoint):
             raise ValueError(message)
         substrate.require_fields(prior, checkpoint, message)
-    return approval, checkpoint
+    return approval, checkpoint, prior_digest
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", required=True, choices=["substrate"])
+    parser.add_argument("--stage", required=True, choices=["substrate", "preparation"])
+    parser.add_argument("--action", choices=["verify", "submit", "resolve", "transfer"])
+    parser.add_argument("--handoff", type=Path)
+    parser.add_argument("--installer")
+    parser.add_argument("--step", choices=preparation.STEPS)
+    parser.add_argument("--reviewed-job", type=Path)
+    parser.add_argument("--owner-decision", type=Path)
+    parser.add_argument("--postgres-tls", type=Path)
+    parser.add_argument("--schema-absence", type=Path)
+    parser.add_argument("--policy-receipt", type=Path)
+    parser.add_argument("--policy-bytes", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--checkout-binding", required=True, type=Path)
     parser.add_argument("--k8s-root", required=True, type=Path)
@@ -66,7 +83,28 @@ def main() -> int:
             raise ValueError(
                 "Live observation requires both --execute and the dedicated --kubeconfig"
             )
-        approval, checkpoint = preview(args)
+        approval, checkpoint, prior_digest = preview(args)
+        if args.stage == "preparation":
+            assert prior_digest is not None
+            print(json.dumps(preparation.run(args, approval, prior_digest), sort_keys=True))
+            return 0
+        if any(
+            value is not None
+            for value in (
+                args.action,
+                args.handoff,
+                args.installer,
+                args.step,
+                args.reviewed_job,
+                args.owner_decision,
+                args.postgres_tls,
+                args.schema_absence,
+                args.policy_receipt,
+                args.policy_bytes,
+                args.checkpoint,
+            )
+        ):
+            raise ValueError("Preparation options require --stage preparation")
         if args.execute:
             substrate.verify_live(args.kubeconfig, approval)
             result = checkpoint

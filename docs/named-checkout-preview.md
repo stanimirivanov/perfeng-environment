@@ -384,6 +384,90 @@ checkpoint allows review to continue at the root boundary. Root creation,
 Argo CD sync and Infrastructure bootstrap each require separate authorization.
 [Substrate refusals](troubleshooting.md#named-install-substrate-refusals)
 
+## Verify named foundations and preparation
+
+Set `CHECKOUT_PRIOR_CHECKPOINT` to the completed substrate record. Work
+from one authoritative private directory outside Git with owner-only access.
+Set `CHECKOUT_HANDOFF` to that directory, provision its owner-only `journal`
+subdirectory once, and set `CHECKOUT_INSTALLER` to the active installer's
+name. Use the same directory throughout the stage. Transfer custody of the
+directory and scoped access together. Keep the original journal and owner
+records during recovery.
+
+After the authorized root and foundation sync, Operations, Database and
+Storage owners verify and retain the exact approved identities. Together
+with the Registry owner they deliver `preparation-approval.json` in the
+handoff. Use the exact versioned fields below and lower-case hashes without
+a prefix unless the field contains an OCI digest.
+
+| Field | Approved value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `environmentRevision`, `deploymentLockSha256`, `clusterUID` | Values from the approved binding |
+| `checkoutBindingSha256`, `substrateCheckpointSha256` | SHA-256 of the exact approved binding and completed substrate record bytes |
+| `installer` | The single initial active installer |
+| `owners` | Object with the independently approved `operations`, `database`, `storage` and `registry` owner names |
+| `applications` | Object with the UIDs of the exact `root`, `postgres` and `seaweedfs` Applications |
+| `datastores` | Object with `postgres` and `seaweedfs`, each with `statefulSetUID`, `claimUID`, `volumeName`, `volumeUID` and `serviceUID` |
+| `postgresCASha256` | SHA-256 of the approved PostgreSQL CA PEM bytes, including terminal newlines |
+| `runtimeImageDigests` | Object keyed by the reviewed Job image digest. If containerd reports a platform manifest or its config digest, record the applicable Linux AMD64 digests in an array of up to two entries after the Registry owner verifies their relationship to the pinned index. Use an empty object when the runtime reports the exact pinned digests. |
+
+Database and Storage inspect the Ready `postgres-0` and `seaweedfs-0`
+Pods under the tracked StatefulSets, their `data-postgres-0` and
+`data-seaweedfs-0` PVCs, both PVs' claim references, and the headless
+Services and their current endpoints. Keep the reviewed Deployments and
+manual workload sync boundary in place. The verifier expects Argo CD's
+resource tracking annotation. [Argo CD resource tracking](https://argo-cd.readthedocs.io/en/release-3.5/user-guide/resource_tracking/)
+
+Run offline preview to check the selected substrate checkpoint against the
+revision, lock and target binding and read the private preparation approval
+and journal. The result names the installer and the journal's current digest.
+
+```bash
+uv run --locked --offline python -m scripts.named_install --stage preparation --action verify \
+  --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+  --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+  --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
+  --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER"
+```
+
+Use the same live command for first verification and resume. Set
+`CHECKOUT_PREPARATION_CHECKPOINT` to an unused path directly inside the
+handoff. The other three paths are supplied when verifying the completed
+stage. Run this command again after a confirmed Job has finished.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  evidence=()
+  if [[ -n "${CHECKOUT_POSTGRES_TLS:-}" ]]; then
+    evidence+=(--postgres-tls "$CHECKOUT_POSTGRES_TLS")
+  fi
+  if [[ -n "${CHECKOUT_POLICY_RECEIPT:-}" && -n "${CHECKOUT_POLICY_BYTES:-}" ]]; then
+    evidence+=(--policy-receipt "$CHECKOUT_POLICY_RECEIPT" --policy-bytes "$CHECKOUT_POLICY_BYTES")
+  fi
+  uv run --locked --offline python -m scripts.named_install --stage preparation --action verify \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
+    --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER" \
+    --execute --kubeconfig "$CHECKOUT_KUBECONFIG" --checkpoint "$CHECKOUT_PREPARATION_CHECKPOINT" \
+    "${evidence[@]}"
+)
+```
+
+Check for `verified-progress` with `nextStep` before proceeding.
+`firstUnstartedStep` also shows the order while a confirmed Job is running.
+The check
+rereads the applicable substrate, root, foundations, retained datastores,
+known Job UIDs, terminal Pods and reviewed inputs. When a confirmed Job is
+running, `awaitingJob` identifies that attempt. Observe it again when the Job
+has had time to reach its deadline. A nonzero exit reports the first
+unresolved condition. Keep existing records and investigate missing Job or
+Pod identities, ownership changes, denied reads, or terminal failures with
+the responsible owner.
+
 ## Run the named native preparation Jobs
 
 Use the approved clean checkout, `ENV_REVISION` and exact lock from the
@@ -442,6 +526,33 @@ contents out of manifests, command arguments, logs and evidence.
 | `perfeng-checkout-439-keycloak-db` | `password` for `perfeng_checkout_keycloak`, a separate login used by the Keycloak Job and Deployment. It owns only the separate `keycloak` database and its initial schema, without cluster-wide role or database creation privileges. |
 | `perfeng-s3-auth`, `perfeng-control-plane-registry` | Supply the bucket bootstrap credential and the pinned migrator pull Secret. Also supply `perfeng-execution-registry` in `perf-generators` for the registry Job. |
 
+### Record PostgreSQL owner evidence
+
+Before submitting a database Job and again before completing the checkpoint,
+the DBA uses the approved route to the current PostgreSQL Service. Verify
+the server certificate chain and DNS identity against the approved CA, and
+record the SHA-256 of the serving certificate in DER form. Verify an
+authenticated `psql` session on database `perfeng` with the connection
+settings below. Query `version` in `pg_catalog.pg_stat_ssl` for
+`pid = pg_backend_pid()` with `ssl` true. Require `TLSv1.2` or `TLSv1.3`.
+Refresh the observation when the CA, certificate, endpoint, Pod or container
+changes. A failed hostname, CA, or session check withholds approval.
+
+Deliver the DBA's new private TLS receipt at `CHECKOUT_POSTGRES_TLS`. All
+preparation owner receipts repeat the six binding fields from the approval
+(`schemaVersion`, `environmentRevision`, `deploymentLockSha256`,
+`checkoutBindingSha256`, `substrateCheckpointSha256`, `clusterUID`) and
+`preparationApprovalSha256`, the raw approval file SHA-256. Use the values
+shown by preview.
+
+| Additional TLS receipt fields | Value |
+| --- | --- |
+| `owner`, `outcome` | Approved database owner and `verified` |
+| `endpoint`, `database`, `sslMode` | `postgres.perf-platform.svc.cluster.local:5432`, `perfeng`, `verify-full` |
+| `datastore` | PostgreSQL object from live verified progress, including the approved resource identities and the current `podUID` and `containerID` |
+| `caUID`, `caSha256` | UID of the exact CA ConfigMap and SHA-256 of its `ca.pem` value |
+| `protocol`, `serverCertificateSha256` | Verified TLS version and serving certificate digest |
+
 Immediately before the first Control Plane `migration` Job, have the DBA run
 this query in a new session through the approved DBA route, with the private
 DBA credential and the approved CA. Use `postgres` on database `perfeng` at
@@ -466,6 +577,14 @@ COMMIT;
 
 Require the `schema-absent` row and a successful commit. On any error or
 missing row, stop and have the DBA review the connection and retained schema.
+For the first migration submission, set `CHECKOUT_SCHEMA_ABSENCE` to a
+separate DBA receipt with the common binding fields plus `owner`, the
+current `journalSha256`, `postgresTLSReceiptSha256` for the selected TLS
+receipt, the recorded `databaseRolesJobUID`, the same `endpoint` and
+`database`, `user: postgres` and `outcome: schema-absent`. Obtain this
+evidence immediately before submission. Resume after an accepted migration
+using the retained Job and its results. The schema-absence query applies
+before a migration attempt.
 
 Set `CHECKOUT_REVIEW_DIR` to an existing private directory. Render these
 files from the repository root. The command checks the exact lock hash and
@@ -510,9 +629,14 @@ kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
   --namespace perf-platform --request-timeout=10s create -f "$CHECKOUT_REVIEW_DIR/configmaps.yaml"
 ```
 
-Submit one reviewed Job at a time in this order. The operator needs authority
-to create the reviewed Jobs and observe their Jobs, Pods and logs. Pods use no
-Kubernetes API token. Verify each Job completed before submitting the next.
+Submit one reviewed Job at a time in this order. The installer uses the
+substrate read permissions plus reads for the named Argo CD Applications,
+foundation StatefulSets, Pods, PVCs, PVs, Services and EndpointSlices,
+preparation Jobs, ConfigMaps and per-container results. The first migration
+also requires Deployment and Pod inventory reads. Grant the separately
+authorized installer Job create in the two reviewed namespaces. The Jobs'
+Pods use no Kubernetes API token. Verify each Job completed before
+submitting the next.
 
 | Step | Namespace and prerequisite | Deadline | Evidence and recovery |
 | --- | --- | --- | --- |
@@ -524,65 +648,122 @@ Kubernetes API token. Verify each Job completed before submitting the next.
 | `runtime-grants` | `perf-platform`, schema qualified | 180 s | Reviewed database privileges verified in one transaction. Inspect actual privileges on a failed or uncertain run before choosing recovery. |
 | `execution-registry` | `perf-generators`, owned execution-registry pull Secret | 240 s | Both containers report the expected k6 and Analysis digests. Verify pull access separately on the fresh target. |
 
-Set `PREPARATION_STEP` and `PREPARATION_NAMESPACE` from the row. Create the
-Job and record the returned name and UID.
-
-```bash
-kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-  --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s create \
-  -f "$CHECKOUT_REVIEW_DIR/$PREPARATION_STEP.yaml" \
-  -o jsonpath='{.metadata.name}{"\t"}{.metadata.uid}{"\n"}'
-```
-
-Before running the observation block, verify that creation succeeded and
-returned both the Job name and UID. If either check fails, stop and follow the
-recovery instructions below. Set `PREPARATION_JOB` to the confirmed name and
-`PREPARATION_WAIT` to `200s` for a 180 s deadline or `260s` for a 240 s deadline.
+Set `PREPARATION_STEP` to the next step from live verification. Use that
+step's reviewed render in `CHECKOUT_REVIEW_DIR`. The command saves the
+attempt before invoking native kubectl for one Job creation.
 
 ```bash
 (
+  set +x
   set -euo pipefail
-  kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-    --namespace "$PREPARATION_NAMESPACE" --request-timeout="$PREPARATION_WAIT" \
-    wait --for=condition=complete --timeout="$PREPARATION_WAIT" "job/$PREPARATION_JOB"
-  kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-    --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s \
-    get pods -l "batch.kubernetes.io/job-name=$PREPARATION_JOB" -o yaml
-  kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
-    --namespace "$PREPARATION_NAMESPACE" --request-timeout=10s \
-    logs "job/$PREPARATION_JOB" --all-containers=true --tail=80
+  evidence=()
+  if [[ -n "${CHECKOUT_POSTGRES_TLS:-}" ]]; then
+    evidence+=(--postgres-tls "$CHECKOUT_POSTGRES_TLS")
+  fi
+  if [[ -n "${CHECKOUT_SCHEMA_ABSENCE:-}" && "$PREPARATION_STEP" == migration ]]; then
+    evidence+=(--schema-absence "$CHECKOUT_SCHEMA_ABSENCE")
+  fi
+  uv run --locked --offline python -m scripts.named_install --stage preparation --action submit \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
+    --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER" \
+    --execute --kubeconfig "$CHECKOUT_KUBECONFIG" --step "$PREPARATION_STEP" \
+    --reviewed-job "$CHECKOUT_REVIEW_DIR/$PREPARATION_STEP.yaml" "${evidence[@]}"
 )
 ```
 
-Verify each Pod's owner reference matches the observed Job UID. Record the
-Job and Pod UIDs, terminal Job condition, observed image IDs, sanitized
-success output, revision, lock digest and approved binding. Stop on failure,
-timeout or uncertain creation. Preserve the Job and external state and
-obtain a reviewed recovery decision before creating a new Job. For the
-Keycloak repeat, use a new Job and verify the same database and login
-identities and TLS result. If creation left only the marked login or left the
-database closed, preserve the retained objects and keep any closed database
-closed. The DBA reviews the exact role and database identities, owners,
-ACLs, schema ownership and private credentials before approving recovery.
-Retry after the DBA verifies that both objects are absent or that the exact
-approved pair and usable login have been restored.
+Run the live verification command again to observe the retained Job. A
+running Job produces verified progress while the installer waits within its
+documented deadline. Stop on failure or an uncertain create. Preserve Job
+identity and external state for owner review before deciding how to continue.
 
-Record the approved checkout policy read as in the
-[checkout policy procedure](checkout-fresh-install.md#verify-or-publish-the-checkout-policy),
-using the named package at `8678185529e58226663d6d253b19c9423fed6e4e` and
-`bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json` as the source.
-Verify all 498 bytes and SHA-256
-`e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`
-before syncing Control Plane.
+### Resolve an uncertain submission or transfer the handoff
 
-`make verify` checks all Bash fences, runs the preparation renderer against the
-exact Deployment Lock, and checks the published Job order, namespaces and
-deadlines against the rendered Jobs. When the pinned kubectl and GNU `timeout`
-are available, it exercises target refusals, ConfigMap creation, and all seven
-Job submissions, completion checks, Pod owner references and logs against a
-synthetic loopback API. It verifies that an uncertain creation sends one Job
-creation request and returns an error with no Job name or UID. It also checks
-that observation stops if the Job is missing. CI requires the loopback checks.
+The journal records the intended name and unique attempt ID before
+submission. If there is no verified create acknowledgement, use offline
+preview to find `awaitingJob` and `journalSha256`. Keep the original Job
+and its external state. The independent Storage owner resolves the bucket
+step, the Registry owner resolves execution registry, and the DBA resolves
+the database steps. A failed or missing acknowledged Job requires owner
+investigation.
+
+Set `CHECKOUT_OWNER_DECISION` to the owner's approved private receipt with
+the common binding fields, `owner`, `journalSha256`, and the pending
+`step`, `attemptID` and `jobName`:
+
+- For exactly one existing matching Job, the owner checks the attempt
+  annotation, reviewed Job and UID. Use `decision: confirm-job` with
+  `jobUID`. The command confirms its identity and resumes observation.
+- To allow a new explicit submission, the owner must establish from
+  available Job and external-state evidence that the first attempt created
+  no Job and had no effects. Use `decision: no-job-no-effects`,
+  `jobNeverCreated: true` and `noExternalEffects: true` only after that
+  determination. An empty API lookup alone establishes current absence.
+- If the owner cannot establish either outcome, keep the pending attempt
+  and stop.
+
+```bash
+uv run --locked --offline python -m scripts.named_install --stage preparation --action resolve \
+  --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+  --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+  --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
+  --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER" \
+  --execute --kubeconfig "$CHECKOUT_KUBECONFIG" --owner-decision "$CHECKOUT_OWNER_DECISION"
+```
+
+For transfer, obtain a separate receipt from the Operations owner. Include
+the common binding fields plus `owner`, `decision: transfer`, the current
+`journalSha256`, `activeInstaller` and `incomingInstaller`. Run the
+transfer as the current installer after verifying recorded progress. The
+incoming installer sets `CHECKOUT_INSTALLER` to their approved name and
+runs live verification against the same handoff before submitting a Job.
+
+```bash
+uv run --locked --offline python -m scripts.named_install --stage preparation --action transfer \
+  --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+  --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+  --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
+  --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER" \
+  --execute --kubeconfig "$CHECKOUT_KUBECONFIG" --owner-decision "$CHECKOUT_OWNER_DECISION"
+```
+
+### Verify the policy and save the completed checkpoint
+
+Use the approved storage endpoint for the verified SeaweedFS Service and the
+restricted reader in the [checkout policy procedure](checkout-fresh-install.md#verify-or-publish-the-checkout-policy).
+Use the named package at `8678185529e58226663d6d253b19c9423fed6e4e` and
+`bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json` as the
+reviewed source. Save the actual object read at `CHECKOUT_POLICY_BYTES`.
+Require `bytes 0-497/498` and equality of all 498 bytes. If first publication
+is authorized, follow the conditional first-write procedure and then repeat
+the restricted read. Preserve the observed bytes for verification.
+
+Set `CHECKOUT_POLICY_RECEIPT` to the storage owner's verified read receipt
+with the common binding fields and the following values.
+
+| Additional policy receipt fields | Value |
+| --- | --- |
+| `owner`, `outcome` | Approved storage owner and `verified` |
+| `datastore` | SeaweedFS object from live verified progress, with the current Pod, datastore container and S3 proxy container identities |
+| `endpoint` | Approved backing Service `http://seaweedfs.perf-platform.svc.cluster.local:8333` |
+| `bucket`, `key` | `perfeng-artifacts`, `policies/checkout-api/1.0.0/performance-policy.json` |
+| `packageRevision`, `contentRange` | Named package revision above and `bytes 0-497/498` |
+| `policySha256` | `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1` |
+
+Run the live preparation verification with the current DBA TLS receipt,
+both policy paths and an unused `CHECKOUT_PREPARATION_CHECKPOINT`. When all
+seven Jobs and owner evidence pass, it saves a new private JSON record with
+`status: completed` and `expectedResult: preparation-ready-for-workload-activation`.
+Keep the receipt files and prior checkpoints. Use the completed preparation
+checkpoint before the separately authorized manual workload sync.
+[Preparation refusals](troubleshooting.md#named-install-preparation-refusals)
+
+`make verify` checks the book renderer, preparation order, checkpoints and
+resume commands against a fixture-owned loopback API and pinned kubectl. The
+fixture observes the intent record before submission, target and input
+refusals, accepted Jobs with missing acknowledgements, transfer and
+successful read-only resume without duplicate writes.
 
 `make named-checkout-database-check` runs the rendered database Jobs and their
 TLS refusals with synthetic credentials and certificate trust on an internal

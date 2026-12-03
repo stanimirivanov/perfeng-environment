@@ -4,6 +4,7 @@ import json
 import socket
 import ssl
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -176,6 +177,7 @@ def kubernetes_api(
     responses: FixtureResponses | None = None,
     redirects: dict[str, str] | None = None,
     expected_bearer: str | None = None,
+    before_job_create: Callable[[dict], None] | None = None,
 ):
     requests: list[Request] = []
     reads: dict[tuple[str, str], dict[str, Any] | str] = {}
@@ -296,6 +298,8 @@ def kubernetes_api(
                 reads[(f"{CONFIGMAPS}/{body['metadata']['name']}", "")] = body
                 self.write_json(201, body)
             elif url.path in jobs:
+                if before_job_create is not None:
+                    before_job_create(body)
                 job = complete_job(body, url.path, reads)
                 if uncertain_create:
                     # The server retained the Job and Pod before losing the response.
