@@ -33,7 +33,7 @@ def main() -> int:
             yaml.safe_dump_all(render(args.revision), sys.stdout, sort_keys=False)
         else:
             binding = approval(args.approval)
-            target = Target(binding, args.kubeconfig)
+            target = Target(binding, args.kubeconfig.absolute())
             target.verify(args.provider_binding)
             if args.action == "launch":
                 argo = Argo.from_files(

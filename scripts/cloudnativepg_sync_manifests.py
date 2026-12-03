@@ -86,6 +86,18 @@ def application_spec(revision: str) -> dict[str, Any]:
     }
 
 
+def _cel_literal(value: Any) -> str:
+    # CEL checks every collection's element types before evaluating dyn().
+    if isinstance(value, dict):
+        entries = (
+            f"{json.dumps(key)}: dyn({_cel_literal(item)})" for key, item in value.items()
+        )
+        return "{" + ", ".join(entries) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(f"dyn({_cel_literal(item)})" for item in value) + "]"
+    return json.dumps(value)
+
+
 def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
     """Allow only the reviewed Application and the reserved full-sync operation."""
     name = f"{APP}.perfeng.io"
@@ -96,7 +108,7 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
     ]
     validation = [
         (
-            f"dyn(object.spec) == {json.dumps(app_spec)}",
+            f"dyn(object.spec) == {_cel_literal(app_spec)}",
             "The CloudNativePG checkout Application must use the exact reviewed sources and spec.",
         ),
         (
@@ -124,8 +136,8 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
         ),
         (
             "!variables.submitting || "
-            f'dyn(object.operation.sync) == {{"revisions": {json.dumps(revisions)}, '
-            '"sources": dyn(object.spec.sources), "syncStrategy": {"hook": {}}}',
+            f'dyn(object.operation.sync) == {{"revisions": dyn({json.dumps(revisions)}), '
+            '"sources": dyn(object.spec.sources), "syncStrategy": dyn({"hook": {}})}',
             "CloudNativePG checkout sync requires an exact pinned full sync with hooks and no options.",
         ),
     ]
