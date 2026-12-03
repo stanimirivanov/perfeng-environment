@@ -14,6 +14,7 @@ ARGO_NS = "argocd"
 PLATFORM_NS = "perf-platform"
 APPROVAL = "perfeng-checkout-approval"
 RUN_INFO = "perfeng-run-id"
+RUN_ANNOTATION = "perfeng.io/run-id"
 LAUNCHER = f"proj:{APP}:launcher"
 ARGO_SERVER = "system:serviceaccount:argocd:argocd-server"
 ARGO_CONTROLLER = "system:serviceaccount:argocd:argocd-application-controller"
@@ -129,6 +130,7 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
         ),
     ]
     rules = {
+        "matchPolicy": "Equivalent",
         "resourceRules": [
             {
                 "apiGroups": ["argoproj.io"],
@@ -202,8 +204,10 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
         f"{APP}-approval.perfeng.io",
         [
             (
-                "has(params.data) && 'run-id' in params.data && "
-                "string(params.data['run-id']) == object.operation.info[0].value",
+                "has(params.metadata.annotations) && "
+                f"{json.dumps(RUN_ANNOTATION)} in params.metadata.annotations && "
+                f"params.metadata.annotations[{json.dumps(RUN_ANNOTATION)}] "
+                "== object.operation.info[0].value",
                 "The approved checkout handoff must name this exact run ID.",
             )
         ],
@@ -237,6 +241,7 @@ def render(revision: str) -> list[dict[str, Any]]:
             "metadata": {
                 "name": APPROVAL,
                 "namespace": PLATFORM_NS,
+                "annotations": {RUN_ANNOTATION: "idle"},
                 "labels": {"app.kubernetes.io/managed-by": "perfeng-foundation"},
             },
             "type": "Opaque",
@@ -250,7 +255,10 @@ def render(revision: str) -> list[dict[str, Any]]:
                 "sourceRepos": list(
                     dict.fromkeys(source["repoURL"] for source in app_spec["sources"])
                 ),
-                "destinations": [app_spec["destination"]],
+                "destinations": [
+                    app_spec["destination"],
+                    app_spec["destination"] | {"namespace": "perf-generators"},
+                ],
                 "namespaceResourceWhitelist": [
                     {"group": group, "kind": kind}
                     for group, kinds in (
