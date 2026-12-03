@@ -25,11 +25,9 @@ STEPS = ("configmaps", "bucket", *DATABASE_STEPS, "execution-registry")
 
 def book_blocks(language: str) -> list[str]:
     guide = GUIDE.read_text(encoding="utf-8")
-    _, section = guide.split("## Run the named native preparation Jobs\n", 1)
-    section = section.split("\n## ", 1)[0]
-    blocks = re.findall(rf"^```{language}\n(.*?)^```$", section, flags=re.MULTILINE | re.DOTALL)
+    blocks = re.findall(rf"^```{language}\n(.*?)^```$", guide, flags=re.MULTILINE | re.DOTALL)
     if not blocks:
-        raise AssertionError(f"No {language} blocks found in the named preparation guide")
+        raise AssertionError(f"No {language} blocks found in the named checkout guide")
     return blocks
 
 
@@ -41,7 +39,6 @@ def git(checkout: Path, *args: str) -> str:
 
 def run_bash(source: str, checkout: Path, **variables: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    env.pop("BASH_ENV", None)
     for key in (
         "CHECKOUT_KUBECONFIG",
         "CHECKOUT_CONTEXT",
@@ -50,6 +47,9 @@ def run_bash(source: str, checkout: Path, **variables: str) -> subprocess.Comple
     ):
         env.pop(key, None)
     env.update({"UV_PROJECT_ENVIRONMENT": sys.prefix, "KUBECONFIG": os.devnull, **variables})
+    env.pop("BASH_ENV", None)
+    # Bash imports exported functions even without profiles, ahead of executables on PATH.
+    env = {key: value for key, value in env.items() if not key.startswith("BASH_FUNC_")}
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-e"],
         input=source,
