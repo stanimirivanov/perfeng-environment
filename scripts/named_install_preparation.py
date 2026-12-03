@@ -330,6 +330,21 @@ def progress(state: Journal, approval: PreparationApproval) -> dict:
     return result
 
 
+def completed_checkpoint_fields(state: Journal, approval: PreparationApproval) -> dict:
+    """Return the completed preparation fields derived from the approved journal."""
+    return progress(state, approval) | {
+        "status": "completed",
+        "lastVerifiedStep": "checkout-policy",
+        "expectedResult": "preparation-ready-for-workload-activation",
+        "checkoutPolicySha256": evidence.POLICY_SHA256,
+        "jobResultSha256": {result["step"]: digest(result) for _, result in state.completed},
+        "jobInputs": {
+            attempt.step: attempt.inputs | {"manifestSha256": attempt.manifest}
+            for attempt, _ in state.completed
+        },
+    }
+
+
 def complete(args: argparse.Namespace, state: Journal, current: CurrentReads) -> dict:
     approval = current.approval
     path = args.checkpoint
@@ -343,7 +358,7 @@ def complete(args: argparse.Namespace, state: Journal, current: CurrentReads) ->
         current.postgres_ca(),
         journal_head=state.head,
     )
-    policy, policy_receipt = evidence.selected_policy(
+    _, policy_receipt = evidence.selected_policy(
         args.policy_bytes,
         args.policy_receipt,
         args.k8s_root,
@@ -352,21 +367,12 @@ def complete(args: argparse.Namespace, state: Journal, current: CurrentReads) ->
         current.datastores["seaweedfs"],
     )
     substrate.verify_live_identity(current.kube, approval.substrate.binding)
-    checkpoint = progress(state, approval) | {
-        "status": "completed",
-        "lastVerifiedStep": "checkout-policy",
-        "expectedResult": "preparation-ready-for-workload-activation",
+    checkpoint = completed_checkpoint_fields(state, approval) | {
         "datastores": current.datastores,
         "receiptSha256": approval.substrate.receipt_digests
         | {
             "postgresTLS": tls,
             "checkoutPolicyRead": policy_receipt,
-        },
-        "checkoutPolicySha256": policy,
-        "jobResultSha256": {result["step"]: digest(result) for _, result in state.completed},
-        "jobInputs": {
-            attempt.step: attempt.inputs | {"manifestSha256": attempt.manifest}
-            for attempt, _ in state.completed
         },
     }
     write_record(path, checkpoint)

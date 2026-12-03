@@ -865,56 +865,30 @@ issuer discovery with the exact issuer, the protected API's HTTP 401 Bearer
 challenge for the synthetic Run ID, and an HTTP 200 named Console session.
 
 The Console owner separately obtains approval to use `pods/exec` in the
-selected Console container. Set `CHECKOUT_CONSOLE_POD` to the current
-Console Pod name and `CHECKOUT_GATEWAY_PRIVATE_ADDRESS` to
-`capabilities.network.listener.privateAddress` from the exact approved
-Infrastructure qualification receipt. The approved checkout context and UID
-are `CHECKOUT_CONTEXT` and `CHECKOUT_CLUSTER_UID`. Once the owner has
-approval, capture the live issuer and API observations. The probe reads the
-two public CA files through the same file paths the Console process uses
-and rechecks the Pod UID and container ID before reporting evidence.
+selected Console container and read the resources that scope the evidence.
+The owner command uses the approved binding and dedicated kubeconfig. It checks
+the Console Pod's selector, pinned image and controller ownership chain before
+entering the container. It rechecks the Pod, container, trust ConfigMap,
+Gateway, routes and ready backend endpoints after probing. The command emits
+the complete receipt only after both mounted public CA files match the current
+ConfigMap bytes and the observed identities agree.
+
+Save the successful output at an unused owner-only path and set
+`CHECKOUT_CONSOLE_CONNECTIVITY` to that file.
 
 ```bash
 (
   set +x
   set -euo pipefail
-  kube=(kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" --request-timeout=8s)
-  test "$CHECKOUT_CONTEXT" = kind-perfeng-checkout-439
-  test "$("${kube[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$CHECKOUT_CLUSTER_UID"
-
-  pod_identity() {
-    "${kube[@]}" -n perf-platform get pod "$CHECKOUT_CONSOLE_POD" -o json |
-      jq -cer '
-        select(.metadata.deletionTimestamp == null and .status.phase == "Running")
-        | . as $pod
-        | [.status.containerStatuses[] | select(.name == "console" and .ready and .state.running)] as $running
-        | select(($running | length) == 1)
-        | select(($pod.metadata.uid | type) == "string" and ($running[0].containerID | type) == "string")
-        | {podName: $pod.metadata.name, podUID: $pod.metadata.uid, containerID: $running[0].containerID}
-      '
-  }
-  before=$(pod_identity)
-  checks=$(timeout --kill-after=2s 20s "${kube[@]}" -n perf-platform exec -i \
-    "$CHECKOUT_CONSOLE_POD" -c console -- node - "$CHECKOUT_GATEWAY_PRIVATE_ADDRESS" \
-    < scripts/named_console_probe.cjs)
-  test "$(pod_identity)" = "$before"
-  test "$("${kube[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$CHECKOUT_CLUSTER_UID"
-  jq -n --argjson console "$before" --argjson checks "$checks" '{$console, $checks}'
+  uv run --locked --offline python -m scripts.named_console_owner --execute \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
+    --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --handoff "$CHECKOUT_HANDOFF" \
+    --substrate-checkpoint "$CHECKOUT_SUBSTRATE_CHECKPOINT" \
+    --prior-checkpoint "$CHECKOUT_PREPARATION_CHECKPOINT" \
+    --workload-approval "$CHECKOUT_WORKLOAD_APPROVAL" --kubeconfig "$CHECKOUT_KUBECONFIG"
 )
 ```
-
-Use the observations to prepare a private Console connectivity receipt.
-Copy the seven preparation binding fields above and the
-`preparationCheckpointSha256` and `owner` fields from workload approval.
-Then add these fields.
-
-| Additional Console receipt fields | Value |
-| --- | --- |
-| `workloadApprovalSha256`, `outcome` | SHA-256 of the exact workload approval bytes and `verified` |
-| `console` | Observed `podName`, `podUID` and `containerID` plus the current Console `deploymentUID` verified through the Pod's owning ReplicaSet |
-| `gateway` | Current named Gateway `uid`, `generation` and approved `privateAddress` |
-| `trust` | Current Console trust ConfigMap `uid` and the observed mounted-file digests as `issuerCASha256` and `apiCASha256` |
-| `checks` | Object with `issuer` and `api`. For each check retain `url`, `status`, `peerAddress`, `certificateSha256` and a `route` object containing the selected HTTPRoute's current `uid` and `generation`. The two `caSha256` values belong in `trust`. |
 
 Keep the owner receipt outside Git. Repeat the owner probe after a change to
 the Pod, container, endpoint or trust input. If Console's CA ConfigMap changes,

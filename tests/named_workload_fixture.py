@@ -9,7 +9,7 @@ import ssl
 import subprocess
 import tarfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -87,6 +87,43 @@ def conditions(*types):
     return [{"type": kind, "status": "True", "observedGeneration": 1} for kind in types]
 
 
+def default_workload_template(spec):
+    """Model the defaults serialized by the reviewed v1.35 API."""
+    for key, value in {
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Always",
+        "schedulerName": "default-scheduler",
+        "terminationGracePeriodSeconds": 30,
+        "securityContext": {},
+    }.items():
+        spec.setdefault(key, value)
+    [container] = spec["containers"]
+    for key, value in {
+        "imagePullPolicy": "IfNotPresent",
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File",
+    }.items():
+        container.setdefault(key, value)
+    for port in container["ports"]:
+        port.setdefault("protocol", "TCP")
+    for field in ("startupProbe", "readinessProbe", "livenessProbe"):
+        if field in container:
+            probe = container[field]
+            for key, value in {
+                "timeoutSeconds": 1,
+                "periodSeconds": 10,
+                "successThreshold": 1,
+                "failureThreshold": 3,
+            }.items():
+                probe.setdefault(key, value)
+            if "httpGet" in probe:
+                probe["httpGet"].setdefault("scheme", "HTTP")
+    for volume in spec.get("volumes", []):
+        for kind in ("configMap", "secret", "projected"):
+            if kind in volume:
+                volume[kind].setdefault("defaultMode", 420)
+
+
 def add_workloads(private, env, responses, app_uids, ca):
     console = None
     for workload, app_uid in app_uids.items():
@@ -131,6 +168,7 @@ def add_workloads(private, env, responses, app_uids, ca):
         if workload == "console":
             [operation] = json.loads(app["spec"]["source"]["kustomize"]["patches"][0]["patch"])
             template["spec"]["containers"][0]["volumeMounts"] = operation["value"]
+        default_workload_template(template["spec"])
         replica_set = resource(
             "ReplicaSet",
             rs_name,
@@ -166,15 +204,60 @@ def add_workloads(private, env, responses, app_uids, ca):
         pod["metadata"].update(
             uid=pod_uid, labels=labels, ownerReferences=[controller("ReplicaSet", rs_name, rs_uid)]
         )
-        if workload == "control-plane":
-            volume_name = "kube-api-access-5f6gf"
-            pod["spec"]["volumes"].append(
+        pod_spec = pod["spec"]
+        account = pod_spec.setdefault("serviceAccountName", "default")
+        pod_spec.update(
+            serviceAccount=account,
+            enableServiceLinks=True,
+            priority=0,
+            preemptionPolicy="PreemptLowerPriority",
+            nodeName=f"{GATEWAY}-" + ("worker" if workload == "sample-sut" else "control-plane"),
+        )
+        pod_spec["tolerations"] = pod_spec.get("tolerations", []) + [
+            {"key": key, "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300}
+            for key in ("node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable")
+        ]
+        if container.get("resources"):
+            pod_spec["tolerations"].append(
                 {
-                    "name": volume_name,
-                    "projected": {"sources": [{"serviceAccountToken": {"path": "token"}}]},
+                    "key": "node.kubernetes.io/memory-pressure",
+                    "operator": "Exists",
+                    "effect": "NoSchedule",
                 }
             )
-            pod["spec"]["containers"][0]["volumeMounts"].append(
+        if workload == "control-plane":
+            volume_name = "kube-api-access-5f6gf"
+            pod_spec["volumes"].append(
+                {
+                    "name": volume_name,
+                    "projected": {
+                        "defaultMode": 420,
+                        "sources": [
+                            {"serviceAccountToken": {"path": "token", "expirationSeconds": 3607}},
+                            {
+                                "configMap": {
+                                    "name": "kube-root-ca.crt",
+                                    "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                                }
+                            },
+                            {
+                                "downwardAPI": {
+                                    "items": [
+                                        {
+                                            "path": "namespace",
+                                            "fieldRef": {
+                                                "apiVersion": "v1",
+                                                "fieldPath": "metadata.namespace",
+                                            },
+                                        }
+                                    ]
+                                }
+                            },
+                        ],
+                    },
+                }
+            )
+            pod_spec["containers"][0]["volumeMounts"].append(
                 {
                     "name": volume_name,
                     "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
@@ -310,17 +393,13 @@ def add_workloads(private, env, responses, app_uids, ca):
         ),
     )
     assert console is not None
-    console_meta = console["metadata"]
-    return {
-        "deploymentUID": uid(f"Deployment/{GATEWAY}-console"),
-        "podName": console_meta["name"],
-        "podUID": console_meta["uid"],
-        "containerID": console["status"]["containerStatuses"][0]["containerID"],
-    }, console
+    return console
 
 
 @contextmanager
-def laptop_gateway(private: Path, env: dict) -> Iterator[tuple[str, str, list, dict, int]]:
+def laptop_gateway(
+    private: Path, env: dict, on_get: Callable[[str], None]
+) -> Iterator[tuple[str, str, list, int]]:
     cert, key = private / "gateway.pem", private / "gateway-key.pem"
     subprocess.run(
         [
@@ -362,6 +441,7 @@ def laptop_gateway(private: Path, env: dict) -> Iterator[tuple[str, str, list, d
                 expected = expected and self.headers.get("X-Perfeng-CSRF") == "read"
             status, body = outcomes[name] if expected else (404, {})
             payload = json.dumps(body).encode()
+            on_get(name)
             self.send_response(status)
             if status == 401:
                 self.send_header("WWW-Authenticate", "Bearer")
@@ -407,7 +487,6 @@ def laptop_gateway(private: Path, env: dict) -> Iterator[tuple[str, str, list, d
                 ca,
                 hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca)).hexdigest(),
                 requests,
-                outcomes,
                 server.server_port,
             )
         finally:
@@ -425,16 +504,20 @@ const read = fs.readFileSync
 const get = https.get
 dns.lookup = async (host) => {
   if (!['issuer.checkout-439.test', 'api.checkout-439.test'].includes(host)) throw Error('fixture DNS')
-  return [{address: '127.0.0.1', family: 4}]
+  return [{address: process.env.FIXTURE_GATEWAY_PRIVATE, family: 4}]
 }
 fs.readFileSync = (path, ...args) =>
   ['/run/perfeng-secrets/issuer-ca.pem', '/run/perfeng-secrets/control-plane-ca.pem'].includes(path)
-    ? read(process.env.FIXTURE_GATEWAY_CA, ...args)
+    ? read(path.includes('issuer') ? process.env.FIXTURE_ISSUER_CA : process.env.FIXTURE_GATEWAY_CA, ...args)
     : read(path, ...args)
 https.get = (url, options, response) => {
   const destination = new URL(url)
   destination.port = process.env.FIXTURE_GATEWAY_PORT
-  return get(destination, {...options, headers: {host: url.host}}, response)
+  const lookup = (_host, _options, callback) => callback(null, '127.0.0.1', 4)
+  return get(destination, {...options, lookup, headers: {host: url.host}}, incoming => {
+    Object.defineProperty(incoming.socket, 'remoteAddress', {value: process.env.FIXTURE_GATEWAY_PRIVATE})
+    response(incoming)
+  })
 }
 """,
         encoding="utf-8",
@@ -443,24 +526,14 @@ https.get = (url, options, response) => {
     kubectl.write_text(
         """#!/bin/sh
 set -eu
-test "$1" = --kubeconfig && test "$2" = "$CHECKOUT_KUBECONFIG"
-test "$3" = --context && test "$4" = "$CHECKOUT_CONTEXT"
+test "$1" = --kubeconfig
+cmp -s "$2" "$CHECKOUT_KUBECONFIG"
+test "$3" = --context && test "$4" = kind-perfeng-checkout-439
 test "$5" = --request-timeout=8s
 shift 5
-case "$*" in
-  "get namespace kube-system -o jsonpath={.metadata.uid}")
-    printf '%s' "$CHECKOUT_CLUSTER_UID" ;;
-  "-n perf-platform get pod $CHECKOUT_CONSOLE_POD -o json")
-    if [ -e "$FIXTURE_EXECUTED" ] && [ -n "${FIXTURE_POD_REPLACED:-}" ]; then
-      /bin/cat "$FIXTURE_NEW_POD"
-    else
-      /bin/cat "$FIXTURE_CURRENT_POD"
-    fi ;;
-  "-n perf-platform exec -i $CHECKOUT_CONSOLE_POD -c console -- node - 127.0.0.1")
-    touch "$FIXTURE_EXECUTED"
-    NODE_OPTIONS="--require=$FIXTURE_NODE_PRELOAD" exec node - 127.0.0.1 ;;
-  *) exit 2 ;;
-esac
+test "$*" = "-n perf-platform exec -i $FIXTURE_CONSOLE_POD -c console -- node - $FIXTURE_GATEWAY_PRIVATE"
+touch "$FIXTURE_EXECUTED"
+NODE_OPTIONS="--require=$FIXTURE_NODE_PRELOAD" exec node - "$FIXTURE_GATEWAY_PRIVATE"
 """,
         encoding="utf-8",
     )
@@ -468,6 +541,8 @@ esac
     return {
         "FIXTURE_EXECUTED": str(private / "executed"),
         "FIXTURE_GATEWAY_CA": str(private / "gateway.pem"),
+        "FIXTURE_ISSUER_CA": str(private / "gateway.pem"),
+        "FIXTURE_GATEWAY_PRIVATE": PRIVATE_ADDRESS,
         "FIXTURE_GATEWAY_PORT": str(gateway_port),
         "FIXTURE_NODE_PRELOAD": str(preload),
     }

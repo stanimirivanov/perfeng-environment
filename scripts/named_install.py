@@ -25,6 +25,9 @@ from .control_plane_release import (
 
 def preview(args: argparse.Namespace) -> tuple[substrate.Approval, str | None]:
     """Verify the bound inputs before consuming a kubeconfig or making an API request."""
+    # Inspect pinned local objects without replacements or lazy fetches.
+    os.environ["GIT_ALLOW_PROTOCOL"] = ""
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     revision = string(args.revision, REVISION, "approved Environment revision")
     if git(ROOT, "rev-parse", "HEAD").decode("ascii").strip() != revision:
         raise ValueError("Checkout HEAD differs from the approved Environment revision")
@@ -54,11 +57,24 @@ def preview(args: argparse.Namespace) -> tuple[substrate.Approval, str | None]:
     return approval, prior_digest
 
 
+def add_workload_binding_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--checkout-binding", required=True, type=Path)
+    parser.add_argument("--k8s-root", required=True, type=Path)
+    parser.add_argument("--infrastructure-root", required=True, type=Path)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--handoff", type=Path)
+    parser.add_argument("--prior-checkpoint", type=Path)
+    parser.add_argument("--substrate-checkpoint", type=Path)
+    parser.add_argument("--workload-approval", type=Path)
+    parser.add_argument("--kubeconfig", type=Path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    add_workload_binding_options(parser)
     parser.add_argument("--stage", required=True, choices=["substrate", "preparation", "workload"])
     parser.add_argument("--action", choices=["verify", "submit", "resolve", "transfer"])
-    parser.add_argument("--handoff", type=Path)
     parser.add_argument("--installer")
     parser.add_argument("--step", choices=preparation.STEPS)
     parser.add_argument("--reviewed-job", type=Path)
@@ -68,22 +84,10 @@ def main() -> int:
     parser.add_argument("--policy-receipt", type=Path)
     parser.add_argument("--policy-bytes", type=Path)
     parser.add_argument("--checkpoint", type=Path)
-    parser.add_argument("--revision", required=True)
-    parser.add_argument("--checkout-binding", required=True, type=Path)
-    parser.add_argument("--k8s-root", required=True, type=Path)
-    parser.add_argument("--infrastructure-root", required=True, type=Path)
-    parser.add_argument("--evidence-dir", required=True, type=Path)
-    parser.add_argument("--prior-checkpoint", type=Path)
-    parser.add_argument("--substrate-checkpoint", type=Path)
-    parser.add_argument("--workload-approval", type=Path)
     parser.add_argument("--laptop-ca", type=Path)
     parser.add_argument("--console-connectivity", type=Path)
     parser.add_argument("--execute", action="store_true", help="Enable bounded live reads")
-    parser.add_argument("--kubeconfig", type=Path)
     args = parser.parse_args()
-    # Inspect pinned local objects without replacements or lazy fetches.
-    os.environ["GIT_ALLOW_PROTOCOL"] = ""
-    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         if args.execute != (args.kubeconfig is not None):
             raise ValueError(

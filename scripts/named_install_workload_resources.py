@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import re
 import subprocess
 import tempfile
 from copy import deepcopy
@@ -13,7 +14,7 @@ import yaml
 from . import gitops
 from .control_plane_release import CLUSTER_UID, ROOT, git, revision_reader, string
 from .named_install_foundations import metadata_of, owned_by, verify_application, verify_endpoints
-from .named_install_jobs import POD_NAME, remove_defaults
+from .named_install_jobs import DEFAULT_TOLERATIONS, POD_NAME, remove_defaults
 from .named_install_substrate import CONTAINER_ID, Approval, LiveReads, ready, require_fields
 from .workspace import unique_object
 
@@ -26,6 +27,8 @@ GATEWAY_VERSION = f"{GATEWAY_GROUP}/v1"
 GATEWAY_CONTROLLER = "io.cilium/gateway-controller"
 LISTENER = "checkout-https"
 TRACKING = "argocd.argoproj.io/tracking-id"
+
+type WorkloadSelection = tuple[dict[str, dict], dict[str, tuple[dict, dict]], list[dict]]
 
 
 def helm_resources(source: dict, root: Path, namespace: str) -> list[dict]:
@@ -53,21 +56,20 @@ def helm_resources(source: dict, root: Path, namespace: str) -> list[dict]:
                     "-",
                 ],
                 input=json.dumps(helm.get("valuesObject", {})),
-                text=True,
+                encoding="utf-8",
+                errors="strict",
                 capture_output=True,
                 check=True,
                 timeout=15,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, UnicodeError, subprocess.SubprocessError):
             raise ValueError(
                 f"Cannot render the pinned {helm['releaseName']} workload with Helm"
             ) from None
     return list(yaml.safe_load_all(rendered.stdout))
 
 
-def selected_resources(
-    revision: str, k8s_root: Path
-) -> tuple[dict[str, dict], dict[str, tuple[dict, dict]], list[dict]]:
+def selected_resources(revision: str, k8s_root: Path) -> WorkloadSelection:
     """Read workloads from the same Git objects Argo CD is configured to sync."""
     read = revision_reader(ROOT, gitops.REPOSITORY_URL, revision)
     applications = {
@@ -127,55 +129,150 @@ def named_generation(metadata: dict, label: str) -> int:
     return generation
 
 
-def contains(actual: object, expected: object) -> bool:
-    """Compare selected fields while permitting server-added defaults."""
-    if type(actual) is not type(expected):
-        return False
-    if isinstance(actual, dict) and isinstance(expected, dict):
-        return all(
-            key in actual and contains(actual[key], value) for key, value in expected.items()
-        )
-    if isinstance(actual, list) and isinstance(expected, list):
-        return len(actual) >= len(expected) and all(
-            contains(lhs, rhs) for lhs, rhs in zip(actual, expected, strict=False)
-        )
-    return actual == expected
+POD_TEMPLATE_DEFAULTS = {
+    "dnsPolicy": "ClusterFirst",
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "terminationGracePeriodSeconds": 30,
+    "securityContext": {},
+}
+ADMITTED_POD_DEFAULTS = {
+    "enableServiceLinks": True,
+    "priority": 0,
+    "preemptionPolicy": "PreemptLowerPriority",
+    "serviceAccountName": "default",
+}
+SERVICE_ACCOUNT_VOLUME_NAME = re.compile(r"kube-api-access-[a-z0-9]{5}")
+SERVICE_ACCOUNT_PROJECTION = {
+    "defaultMode": 420,
+    "sources": [
+        {"serviceAccountToken": {"path": "token", "expirationSeconds": 3607}},
+        {"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "ca.crt"}]}},
+        {
+            "downwardAPI": {
+                "items": [
+                    {
+                        "path": "namespace",
+                        "fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.namespace"},
+                    }
+                ]
+            }
+        },
+    ],
+}
+MEMORY_PRESSURE_TOLERATION = {
+    "key": "node.kubernetes.io/memory-pressure",
+    "effect": "NoSchedule",
+    "operator": "Exists",
+}
 
 
-def pod_template(actual: dict, expected: dict, message: str, *, created_pod: bool = False) -> None:
-    if (
-        not contains(actual, expected)
-        or len(actual.get("containers", [])) != 1
-        or actual.get("initContainers")
-        or actual.get("ephemeralContainers")
-    ):
-        raise ValueError(message)
+def remove_service_account_projection(actual: dict, expected: dict, message: str) -> None:
+    volumes = actual.get("volumes", [])
     [live] = actual["containers"]
     [reviewed] = expected["containers"]
-    for field in ("env", "envFrom", "ports"):
-        if len(live.get(field, [])) != len(reviewed.get(field, [])):
-            raise ValueError(message)
-    for field in ("args", "command", "volumeDevices"):
-        if live.get(field, []) != reviewed.get(field, []):
-            raise ValueError(message)
-    volumes = actual.get("volumes", [])[len(expected.get("volumes", [])) :]
-    mounts = live.get("volumeMounts", [])[len(reviewed.get("volumeMounts", [])) :]
-    if not volumes and not mounts:
-        return
-    # The API server adds a projected service account volume only to the created Pod.
-    if not created_pod or expected.get("automountServiceAccountToken") is not True:
+    mounts = live.get("volumeMounts", [])
+    if (
+        len(volumes) != len(expected.get("volumes", [])) + 1
+        or len(mounts) != len(reviewed.get("volumeMounts", [])) + 1
+    ):
         raise ValueError(message)
-    if len(volumes) != 1 or len(mounts) != 1:
-        raise ValueError(message)
-    [volume], [mount] = volumes, mounts
-    name = volume.get("name", "")
-    if not name.startswith("kube-api-access-") or set(volume) != {"name", "projected"}:
-        raise ValueError(message)
-    if mount != {
+    volume = volumes[-1]
+    name = string(volume.get("name"), SERVICE_ACCOUNT_VOLUME_NAME, "injected ServiceAccount volume")
+    if volume != {"name": name, "projected": SERVICE_ACCOUNT_PROJECTION} or mounts[-1] != {
         "name": name,
         "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
         "readOnly": True,
     }:
+        raise ValueError(message)
+    volumes.pop()
+    mounts.pop()
+
+
+def normalize_container_defaults(live: dict, reviewed: dict, *, created_pod: bool) -> None:
+    remove_defaults(
+        live,
+        reviewed,
+        {
+            "imagePullPolicy": "IfNotPresent",
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "resources": {},
+        },
+    )
+    for port, expected_port in zip(live.get("ports", []), reviewed.get("ports", []), strict=False):
+        remove_defaults(port, expected_port, {"protocol": "TCP"})
+    for field in ("startupProbe", "readinessProbe", "livenessProbe"):
+        if field in live and field in reviewed:
+            remove_defaults(
+                live[field],
+                reviewed[field],
+                {
+                    "timeoutSeconds": 1,
+                    "periodSeconds": 10,
+                    "successThreshold": 1,
+                    "failureThreshold": 3,
+                },
+            )
+            if "httpGet" in live[field] and "httpGet" in reviewed[field]:
+                remove_defaults(
+                    live[field]["httpGet"], reviewed[field]["httpGet"], {"scheme": "HTTP"}
+                )
+    for ref, expected_ref in zip(live.get("env", []), reviewed.get("env", []), strict=False):
+        field = ref.get("valueFrom", {}).get("fieldRef")
+        expected_field = expected_ref.get("valueFrom", {}).get("fieldRef")
+        if field is not None and expected_field is not None:
+            remove_defaults(field, expected_field, {"apiVersion": "v1"})
+    if created_pod and "resources" in live and "resources" in reviewed:
+        resources, expected_resources = live["resources"], reviewed["resources"]
+        if "requests" in resources:
+            remove_defaults(
+                resources["requests"],
+                expected_resources.get("requests", {}),
+                expected_resources.get("limits", {}),
+            )
+            remove_defaults(resources, expected_resources, {"requests": {}})
+
+
+def pod_template(actual: dict, expected: dict, message: str, *, created_pod: bool = False) -> None:
+    if len(actual.get("containers", [])) != 1:
+        raise ValueError(message)
+    actual = deepcopy(actual)
+    [live] = actual["containers"]
+    [reviewed] = expected["containers"]
+    remove_defaults(actual, expected, POD_TEMPLATE_DEFAULTS)
+    if actual.get("serviceAccount") == expected.get("serviceAccountName", "default"):
+        actual.pop("serviceAccount")
+    if created_pod:
+        remove_defaults(actual, expected, ADMITTED_POD_DEFAULTS)
+        selector = expected.get("nodeSelector", {}).get("workload")
+        nodes = ("worker", "worker2") if selector == "sut" else ("control-plane",)
+        if "nodeName" not in expected and actual.get("nodeName") in {
+            f"{PREFIX}-{node}" for node in nodes
+        }:
+            actual.pop("nodeName")
+        if expected.get("automountServiceAccountToken") is True:
+            remove_service_account_projection(actual, expected, message)
+        # Admission adds default eviction tolerations and can also add a QoS toleration.
+        tolerations = actual.get("tolerations", [])
+        selected = expected.get("tolerations", [])
+        added = tolerations[len(selected) :]
+        allowed = DEFAULT_TOLERATIONS
+        if reviewed.get("resources", {}).keys() & {"requests", "limits"}:
+            allowed = [*allowed, MEMORY_PRESSURE_TOLERATION]
+        if len(added) == len({item.get("key") for item in added}) and all(
+            item in allowed for item in added
+        ):
+            del tolerations[len(selected) :]
+            remove_defaults(actual, expected, {"tolerations": []})
+    normalize_container_defaults(live, reviewed, created_pod=created_pod)
+    for volume, desired in zip(
+        actual.get("volumes", []), expected.get("volumes", []), strict=False
+    ):
+        for source in ("configMap", "secret", "projected"):
+            if source in volume and source in desired:
+                remove_defaults(volume[source], desired[source], {"defaultMode": 420})
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError(message)
 
 
@@ -260,6 +357,7 @@ def verify_deployment(
         raise ValueError(f"{label} container is not running its approved image digest")
     return pod, {
         "deploymentUID": uid,
+        "replicaSetUID": rs_uid,
         "podName": pod_name,
         "podUID": string(pod_meta.get("uid"), CLUSTER_UID, f"{label} Pod UID"),
         "containerID": string(
@@ -268,7 +366,7 @@ def verify_deployment(
     }
 
 
-def verify_service(kube: LiveReads, app: str, reviewed: dict, deployment: dict, pod: dict) -> None:
+def verify_service(kube: LiveReads, app: str, reviewed: dict, deployment: dict, pod: dict) -> str:
     name = reviewed["metadata"]["name"]
     namespace = reviewed["metadata"]["namespace"]
     service = kube.obj(
@@ -280,9 +378,14 @@ def verify_service(kube: LiveReads, app: str, reviewed: dict, deployment: dict, 
     spec = service.get("spec", {})
     require_fields(spec, {"type": "ClusterIP", "selector": expected["selector"]}, message)
     ports = spec.get("ports", [])
-    if len(ports) != 1 or not contains(ports, expected["ports"]):
+    if len(ports) != 1:
         raise ValueError(message)
     [port] = ports
+    [expected_port] = expected["ports"]
+    normalized = port.copy()
+    remove_defaults(normalized, expected_port, {"protocol": "TCP"})
+    if normalized != expected_port:
+        raise ValueError(message)
     target = port["targetPort"]
     if isinstance(target, str):
         [container] = deployment["spec"]["template"]["spec"]["containers"]
@@ -291,14 +394,15 @@ def verify_service(kube: LiveReads, app: str, reviewed: dict, deployment: dict, 
         ]
     uid = string(metadata.get("uid"), CLUSTER_UID, f"{name} Service UID")
     verify_endpoints(kube, name, uid, pod, namespace=namespace, port=(port["name"], target))
+    return uid
 
 
 def verify_workload(
     kube: LiveReads, app: str, deployment: dict, service: dict, images: set[str]
 ) -> dict:
     pod, identity = verify_deployment(kube, app, deployment, images)
-    verify_service(kube, app, service, deployment, pod)
-    return identity
+    service_uid = verify_service(kube, app, service, deployment, pod)
+    return identity | {"serviceUID": service_uid, "endpointAddress": pod["status"]["podIP"]}
 
 
 def verify_applications(kube: LiveReads, expected: dict, uids: dict) -> dict:

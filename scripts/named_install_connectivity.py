@@ -1,6 +1,7 @@
 """Verify HTTPS from the laptop and scope the separately obtained Console receipt."""
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -10,10 +11,12 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .control_plane_release import CLUSTER_UID, mapping, string
+from .control_plane_release import CLUSTER_UID, SHA256, mapping, string
 from .named_install_foundations import metadata_of
+from .named_install_jobs import POD_NAME
 from .named_install_preparation_evidence import owner_record
-from .named_install_substrate import LiveReads, require_fields
+from .named_install_substrate import CONTAINER_ID, LiveReads, require_fields
+from .named_install_workload_resources import named_generation
 from .workspace import unique_object
 
 ISSUER = "https://issuer.checkout-439.test:18459/realms/checkout-439"
@@ -23,6 +26,13 @@ URLS = {
     "console": "https://console.checkout-439.test:18459/console/api/session",
 }
 EXPECTED_STATUS = {"issuer": 200, "api": 401, "console": 200}
+BACKENDS = {"issuer": "keycloak", "api": "control-plane"}
+RECEIPT_SCOPE = {"console", "trust", "gateway", "checks"}
+CHECK_FIELDS = {"url", "status", "peerAddress", "certificateSha256"}
+CONSOLE_UID_FIELDS = {"deploymentUID", "replicaSetUID", "podUID", "serviceUID"}
+RECEIPT_MISMATCH = (
+    "The Console connectivity evidence does not match the approved inputs and current identity"
+)
 TRUST = "perfeng-checkout-439-console-trust"
 CA_LIMIT = 65536
 RESPONSE_LIMIT = 65536
@@ -165,32 +175,101 @@ def laptop_https(ca: bytes) -> dict:
         return {name: laptop_probe(name, bundle, path / f"{name}.json") for name in URLS}
 
 
-def verify_console_receipt(
-    path: Path,
-    identity: dict,
-    owner: str,
-    console: dict,
-    trust: dict,
-    gateway: dict,
-    routes: dict,
-    laptop: dict,
-) -> str:
-    _, digest = owner_record(
+def route_identity(value: object, label: str, *, extras: frozenset[str] = frozenset()) -> None:
+    scoped = mapping(value, {"uid", "generation"} | extras, label)
+    string(scoped["uid"], CLUSTER_UID, f"{label} UID")
+    named_generation(dict(scoped), label)
+
+
+def check_observation(value: dict, name: str, private_address: str, message: str) -> None:
+    require_fields(
+        value,
+        {"url": URLS[name], "status": EXPECTED_STATUS[name], "peerAddress": private_address},
+        message,
+    )
+    string(value["certificateSha256"], SHA256, f"Console connectivity {name} certificate digest")
+
+
+def check_ipv4(value: object, label: str) -> None:
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {label}")
+    try:
+        ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        raise ValueError(f"Invalid {label}") from None
+
+
+def read_console_receipt(
+    path: Path, identity: dict, owner: str, private_address: str
+) -> tuple[dict, str]:
+    receipt, digest = owner_record(
         path,
         "Console connectivity evidence",
-        identity
-        | {
-            "owner": owner,
-            "outcome": "verified",
-            "console": console,
-            "trust": trust,
-            "gateway": gateway,
-            "checks": {
-                name: laptop[name]
-                | {"peerAddress": gateway["privateAddress"], "route": routes[name]}
-                for name in ("issuer", "api")
-            },
-        },
-        set(),
+        identity | {"owner": owner, "outcome": "verified"},
+        RECEIPT_SCOPE,
     )
-    return digest
+    console = mapping(
+        receipt["console"],
+        CONSOLE_UID_FIELDS | {"podName", "containerID", "endpointAddress"},
+        "Console connectivity Pod identity",
+    )
+    for field in CONSOLE_UID_FIELDS:
+        string(console[field], CLUSTER_UID, f"Console connectivity {field}")
+    string(console["podName"], POD_NAME, "Console connectivity Pod name")
+    string(console["containerID"], CONTAINER_ID, "Console connectivity container ID")
+    check_ipv4(console["endpointAddress"], "Console connectivity endpoint address")
+    trust = mapping(
+        receipt["trust"], {"uid", "issuerCASha256", "apiCASha256"}, "Console connectivity trust"
+    )
+    string(trust["uid"], CLUSTER_UID, "Console connectivity trust UID")
+    for field in ("issuerCASha256", "apiCASha256"):
+        string(trust[field], SHA256, f"Console connectivity {field}")
+    gateway = receipt["gateway"]
+    route_identity(gateway, "Console connectivity Gateway", extras=frozenset({"privateAddress"}))
+    require_fields(gateway, {"privateAddress": private_address}, RECEIPT_MISMATCH)
+    checks = mapping(receipt["checks"], set(BACKENDS), "Console connectivity checks")
+    for name, check in checks.items():
+        mapping(
+            check,
+            CHECK_FIELDS
+            | {"route", "backendServiceUID", "backendPodUID", "backendEndpointAddress"},
+            f"Console connectivity {name} check",
+        )
+        check_observation(check, name, private_address, RECEIPT_MISMATCH)
+        route_identity(check["route"], f"Console connectivity {name} HTTPRoute")
+        for field in ("backendServiceUID", "backendPodUID"):
+            string(check[field], CLUSTER_UID, f"Console connectivity {name} {field}")
+        check_ipv4(check["backendEndpointAddress"], f"Console connectivity {name} backend address")
+    return receipt, digest
+
+
+def console_scope(observed: dict, gateway: dict, routes: dict, trust: dict) -> dict:
+    return {
+        "console": observed["console"],
+        "gateway": gateway,
+        "trust": trust,
+        "checks": {
+            name: {
+                "route": routes[name],
+                "backendServiceUID": observed[workload]["serviceUID"],
+                "backendPodUID": observed[workload]["podUID"],
+                "backendEndpointAddress": observed[workload]["endpointAddress"],
+            }
+            for name, workload in BACKENDS.items()
+        },
+    }
+
+
+def scoped_observations(scope: dict, observations: dict) -> dict:
+    return scope | {
+        "checks": {
+            name: scope["checks"][name]
+            | {field: observations[name][field] for field in CHECK_FIELDS - {"peerAddress"}}
+            | {"peerAddress": scope["gateway"]["privateAddress"]}
+            for name in BACKENDS
+        }
+    }
+
+
+def verify_console_receipt(receipt: dict, scope: dict, laptop: dict) -> None:
+    require_fields(receipt, scoped_observations(scope, laptop), RECEIPT_MISMATCH)

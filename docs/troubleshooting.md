@@ -2342,10 +2342,12 @@ inside the handoff. [Preparation guide](named-checkout-preview.md#verify-named-f
 - On a laptop HTTPS refusal, check the normal resolver's loopback result,
   the selected Gateway listener and exact approved CA. Confirm issuer discovery,
   the API's 401 Bearer response, and the Console's named session.
-- Check the Console receipt against the current Pod, container, Gateway route
-  and trust ConfigMap. If those identities, mounted CA bytes or serving
-  certificates change, repeat the separately authorized probe with the Console
-  owner. Use an unused path for the next checkpoint. [Workload readiness guide](named-checkout-preview.md#verify-named-workload-readiness)
+- For a refusal before Kubernetes access, check the Console receipt's binding,
+  owner, and observation fields against workload approval. For changed Pod,
+  controller, Gateway, route, backend endpoint, or trust identities, run the
+  separately authorized probe again. Have the Console owner confirm that the
+  mounted CA bytes match the public trust ConfigMap. Use an unused path for the
+  next checkpoint. [Workload readiness guide](named-checkout-preview.md#verify-named-workload-readiness)
 
 ### Named checkout fixture refusals
 

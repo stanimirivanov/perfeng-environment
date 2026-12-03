@@ -1,11 +1,9 @@
 """Verify the workload readiness commands copied from the named checkout guide."""
 
-import hashlib
 import json
 import os
 import shutil
 import subprocess
-import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -40,7 +38,9 @@ def workload_command(*, preview=False):
 class NamedWorkloadBookTests(unittest.TestCase):
     @contextmanager
     def fixture(self):
-        missing = [tool for tool in ("helm", "curl", "getent") if shutil.which(tool) is None]
+        missing = [
+            tool for tool in ("helm", "curl", "getent", "node") if shutil.which(tool) is None
+        ]
         if missing:
             message = f"workload book fixtures require {', '.join(missing)}"
             if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
@@ -207,70 +207,142 @@ class NamedWorkloadBookTests(unittest.TestCase):
             self.assertFalse(requests)
             prior.write_bytes(original)
 
-            _, claim = responses[preparation_book.POSTGRES_CLAIM]
-            approved_uid = claim["metadata"]["uid"]
-            claim["metadata"]["uid"] = preparation_book.uid("replacement-claim")
-            refused = run_bash(workload_command(), ROOT, **env)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("approved postgres PVC changed identity", refused.stderr)
-            self.assertTrue(requests)
-            self.assertEqual({request.method for request in requests}, {"GET"})
-            self.assertEqual(prior.read_bytes(), original)
-            output = Path(env["CHECKOUT_WORKLOAD_CHECKPOINT"])
-            self.assertFalse(output.exists())
-            claim["metadata"]["uid"] = approved_uid
-
             private = Path(env["CHECKOUT_WORKLOAD_APPROVAL"]).parent
-            with laptop_gateway(private, env) as (ca, fingerprint, probes, outcomes, _):
+            [owner_command] = [
+                block for block in book_blocks("bash") if "scripts.named_console_owner" in block
+            ]
+            route_path = f"{GATEWAY_API}/httproutes/{GATEWAY}-api"
+            route_change = {}
+
+            def on_gateway_get(name):
+                if name == "api" and route_change:
+                    responses[route_path][1]["metadata"]["uid"] = route_change.pop("uid")
+
+            with laptop_gateway(private, env, on_gateway_get) as (ca, fingerprint, probes, port):
                 env["CHECKOUT_LAPTOP_CA"] = str(private / "gateway.pem")
                 ca_sha = preparation_book.sha(env["CHECKOUT_LAPTOP_CA"])
                 approval.update(laptopCASha256=ca_sha)
-                approval_sha = write_json(Path(env["CHECKOUT_WORKLOAD_APPROVAL"]), approval)
-                console, pod = add_workloads(private, env, responses, approval["applications"], ca)
-                trust = {
-                    "uid": preparation_book.uid(f"ConfigMap/{TRUST.rpartition('/')[2]}"),
-                    "issuerCASha256": ca_sha,
-                    "apiCASha256": ca_sha,
-                }
-                receipt = {
-                    key: value
-                    for key, value in approval.items()
-                    if key
-                    in {*preparation_book.APPROVAL_FIELDS, "preparationCheckpointSha256", "owner"}
-                } | {
-                    "workloadApprovalSha256": approval_sha,
-                    "outcome": "verified",
-                    "console": console,
-                    "gateway": {
-                        "uid": preparation_book.uid(f"Gateway/{GATEWAY}"),
-                        "generation": 1,
-                        "privateAddress": PRIVATE_ADDRESS,
-                    },
-                    "trust": trust,
-                    "checks": {
-                        name: {
-                            "url": URLS[name],
-                            "status": outcomes[name][0],
-                            "peerAddress": PRIVATE_ADDRESS,
-                            "certificateSha256": fingerprint,
-                            "route": {
-                                "uid": preparation_book.uid(f"HTTPRoute/{GATEWAY}-{name}"),
-                                "generation": 1,
-                            },
-                        }
-                        for name in ("issuer", "api")
-                    },
-                }
-                receipt_sha = write_json(Path(env["CHECKOUT_CONSOLE_CONNECTIVITY"]), receipt)
+                write_json(Path(env["CHECKOUT_WORKLOAD_APPROVAL"]), approval)
+                pod = add_workloads(private, env, responses, approval["applications"], ca)
+                env |= owner_exec_fixture(private, private / "tools", port)
+                env["FIXTURE_CONSOLE_POD"] = pod["metadata"]["name"]
+                owner_executed = Path(env["FIXTURE_EXECUTED"])
+
+                container = pod["spec"]["containers"][0]
+                owner = pod["metadata"]["ownerReferences"][0]
+                for label, obj, key, wrong in (
+                    ("image", container, "image", "unexpected:latest"),
+                    ("ReplicaSet", owner, "uid", preparation_book.uid("unexpected-replica")),
+                ):
+                    with self.subTest(unapproved_owner_target=label):
+                        selected = obj[key]
+                        obj[key] = wrong
+                        refused = run_bash(owner_command, ROOT, **env)
+                        self.assertNotEqual(refused.returncode, 0)
+                        self.assertFalse(owner_executed.exists())
+                        self.assertEqual(refused.stdout, "")
+                        obj[key] = selected
+
+                route = responses[route_path][1]
+                route_uid = route["metadata"]["uid"]
+                route_change["uid"] = preparation_book.uid("mid-probe-route-replacement")
+                refused = run_bash(owner_command, ROOT, **env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertTrue(owner_executed.exists())
+                self.assertIn("changed during the owner probe", refused.stderr)
+                self.assertEqual(refused.stdout, "")
+                self.assertFalse(route_change)
+                route["metadata"]["uid"] = route_uid
+
+                captured = run_bash(owner_command, ROOT, **env)
+                self.assertEqual(captured.returncode, 0, captured.stderr)
+                receipt = json.loads(captured.stdout)
+                self.assertEqual(receipt["console"]["podUID"], pod["metadata"]["uid"])
+                self.assertEqual(receipt["checks"]["issuer"]["certificateSha256"], fingerprint)
+                self.assertEqual(receipt["checks"]["api"]["status"], 401)
+                self.assertEqual(receipt["checks"]["api"]["peerAddress"], PRIVATE_ADDRESS)
+                self.assertEqual(
+                    receipt["checks"]["api"]["backendServiceUID"],
+                    preparation_book.uid("Service/control-plane"),
+                )
+                self.assertTrue(all("Authorization" not in headers for _, _, headers in probes))
+                requests.clear()
+                probes.clear()
+                receipt_path = Path(env["CHECKOUT_CONSOLE_CONNECTIVITY"])
+                output = Path(env["CHECKOUT_WORKLOAD_CHECKPOINT"])
+                malformed = receipt | {"checks": {"issuer": receipt["checks"]["issuer"]}}
+                for label, rejected, diagnostic in (
+                    ("missing", None, "Missing or invalid Console connectivity evidence"),
+                    ("malformed", malformed, "Invalid Console connectivity"),
+                    ("owner mismatch", receipt | {"owner": "wrong-owner"}, "does not match"),
+                    (
+                        "binding mismatch",
+                        receipt | {"workloadApprovalSha256": "0" * 64},
+                        "does not match",
+                    ),
+                    (
+                        "endpoint mismatch",
+                        receipt
+                        | {
+                            "checks": receipt["checks"]
+                            | {"api": receipt["checks"]["api"] | {"url": "https://other.invalid"}}
+                        },
+                        "does not match",
+                    ),
+                ):
+                    with self.subTest(receipt=label):
+                        if rejected is not None:
+                            write_json(receipt_path, rejected)
+                        refused = run_bash(workload_command(), ROOT, **env)
+                        self.assertNotEqual(refused.returncode, 0)
+                        self.assertIn(diagnostic, refused.stderr)
+                        self.assertEqual(len(requests), 0)
+                        self.assertFalse(probes)
+                        self.assertFalse(output.exists())
+                receipt_path.write_text(captured.stdout, encoding="utf-8")
+                receipt_path.chmod(0o600)
+                receipt_sha = preparation_book.sha(receipt_path)
+
+                _, claim = responses[preparation_book.POSTGRES_CLAIM]
+                approved_uid = claim["metadata"]["uid"]
+                claim["metadata"]["uid"] = preparation_book.uid("replacement-claim")
+                refused = run_bash(workload_command(), ROOT, **env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("approved postgres PVC changed identity", refused.stderr)
+                self.assertTrue(requests)
+                self.assertEqual({request.method for request in requests}, {"GET"})
+                self.assertEqual(prior.read_bytes(), original)
+                output = Path(env["CHECKOUT_WORKLOAD_CHECKPOINT"])
+                self.assertFalse(output.exists())
+                claim["metadata"]["uid"] = approved_uid
+
+                spec = pod["spec"]
+                spec["hostNetwork"] = True
+                refused = run_bash(workload_command(), ROOT, **env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("Deployment is not Ready at the selected revision", refused.stderr)
+                self.assertFalse(output.exists())
+                spec.pop("hostNetwork")
+
+                sources = spec["volumes"][0]["projected"]["sources"]
+                sources.append({"secret": {"name": "unreviewed"}})
+                refused = run_bash(workload_command(), ROOT, **env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("Deployment is not Ready at the selected revision", refused.stderr)
+                self.assertFalse(output.exists())
+                sources.pop()
+
+                owner_executed.unlink()
                 completed = run_bash(workload_command(), ROOT, **env)
                 self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertFalse(owner_executed.exists())
                 saved = json.loads(output.read_bytes())
                 self.assertEqual(saved, json.loads(completed.stdout))
                 self.assertEqual(saved["stage"], "workload")
                 self.assertEqual(saved["status"], "completed")
                 self.assertEqual(saved["expectedResult"], "ready-for-authenticated-walkthrough")
                 self.assertEqual(saved["receiptSha256"]["consoleConnectivity"], receipt_sha)
-                self.assertEqual(saved["console"]["podUID"], console["podUID"])
+                self.assertEqual(saved["console"]["podUID"], pod["metadata"]["uid"])
                 self.assertEqual(saved["preparationCheckpointSha256"], preparation_book.sha(prior))
                 self.assertEqual(output.stat().st_mode & 0o777, 0o600)
                 self.assertEqual({name.split(".")[0] for name, _, _ in probes}, set(URLS))
@@ -297,9 +369,10 @@ class NamedWorkloadBookTests(unittest.TestCase):
 
                 approval_file = Path(env["CHECKOUT_WORKLOAD_APPROVAL"])
                 unrelated_ca = private / "cert.pem"
-                write_json(
+                unrelated_approval = write_json(
                     approval_file, approval | {"laptopCASha256": preparation_book.sha(unrelated_ca)}
                 )
+                write_json(receipt_path, receipt | {"workloadApprovalSha256": unrelated_approval})
                 refused = run_bash(
                     workload_command(), ROOT, **(env | {"CHECKOUT_LAPTOP_CA": str(unrelated_ca)})
                 )
@@ -307,14 +380,32 @@ class NamedWorkloadBookTests(unittest.TestCase):
                 self.assertIn("Laptop trusted HTTPS for issuer failed", refused.stderr)
                 self.assertFalse(resume.exists())
                 write_json(approval_file, approval)
+                write_json(receipt_path, receipt)
 
-                route = responses[f"{GATEWAY_API}/httproutes/{GATEWAY}-api"][1]
                 route["status"]["parents"][0]["conditions"][0]["observedGeneration"] = 0
                 refused = run_bash(workload_command(), ROOT, **env)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(f"HTTPRoute {GATEWAY}-api differs", refused.stderr)
                 self.assertFalse(resume.exists())
                 route["status"]["parents"][0]["conditions"][0]["observedGeneration"] = 1
+
+                service = responses["/api/v1/namespaces/perf-platform/services/control-plane"][1]
+                _, backend_slices = responses[
+                    (
+                        "/apis/discovery.k8s.io/v1/namespaces/perf-platform/endpointslices",
+                        "kubernetes.io/service-name=control-plane",
+                    )
+                ]
+                backend_owner = backend_slices["items"][0]["metadata"]["ownerReferences"][0]
+                service_uid = service["metadata"]["uid"]
+                service["metadata"]["uid"] = backend_owner["uid"] = preparation_book.uid(
+                    "replacement-api-backend-service"
+                )
+                refused = run_bash(workload_command(), ROOT, **env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("Console connectivity evidence does not match", refused.stderr)
+                self.assertFalse(resume.exists())
+                service["metadata"]["uid"] = backend_owner["uid"] = service_uid
 
                 console_pod_uid = preparation_book.uid("replacement-console")
                 pod["metadata"]["uid"] = console_pod_uid
@@ -330,17 +421,21 @@ class NamedWorkloadBookTests(unittest.TestCase):
                 self.assertIn("Console connectivity evidence does not match", refused.stderr)
                 self.assertFalse(resume.exists())
 
-                console["podUID"] = console_pod_uid
-                write_json(Path(env["CHECKOUT_CONSOLE_CONNECTIVITY"]), receipt)
                 changed_ca = ca + "\n"
                 responses[TRUST][1]["data"]["issuer-ca.pem"] = changed_ca
-                refused = run_bash(workload_command(), ROOT, **env)
+                refused = run_bash(owner_command, ROOT, **env)
                 self.assertNotEqual(refused.returncode, 0)
-                self.assertIn("Console connectivity evidence does not match", refused.stderr)
+                self.assertIn("mounted issuer CA differs", refused.stderr)
+                self.assertEqual(refused.stdout, "")
                 self.assertFalse(resume.exists())
 
-                trust["issuerCASha256"] = hashlib.sha256(changed_ca.encode()).hexdigest()
-                write_json(Path(env["CHECKOUT_CONSOLE_CONNECTIVITY"]), receipt)
+                mounted_issuer = private / "mounted-issuer.pem"
+                mounted_issuer.write_text(changed_ca, encoding="ascii")
+                captured = run_bash(
+                    owner_command, ROOT, **(env | {"FIXTURE_ISSUER_CA": str(mounted_issuer)})
+                )
+                self.assertEqual(captured.returncode, 0, captured.stderr)
+                receipt_path.write_text(captured.stdout, encoding="utf-8")
                 resumed = run_bash(workload_command(), ROOT, **env)
                 self.assertEqual(resumed.returncode, 0, resumed.stderr)
                 self.assertEqual(
@@ -349,62 +444,3 @@ class NamedWorkloadBookTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), previous)
                 self.assertEqual(prior.read_bytes(), original)
                 self.assertEqual({request.method for request in requests}, {"GET"})
-
-    def test_separately_authorized_console_probe_observes_the_same_container(self):
-        missing = [tool for tool in ("node", "jq", "openssl", "curl") if shutil.which(tool) is None]
-        if missing:
-            message = f"Console owner command fixture requires {', '.join(missing)}"
-            if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
-                self.fail(message)
-            self.skipTest(message)
-        [command] = [
-            block for block in book_blocks("bash") if "scripts/named_console_probe.cjs" in block
-        ]
-        with tempfile.TemporaryDirectory() as directory:
-            private = Path(directory)
-            tools = private / "tools"
-            tools.mkdir()
-            name = f"{GATEWAY}-console-55d88bdc-p4c8f"
-            owner_env = {
-                "CHECKOUT_KUBECONFIG": str(private / "fixture.kubeconfig"),
-                "CHECKOUT_CONTEXT": "kind-perfeng-checkout-439",
-                "CHECKOUT_CLUSTER_UID": preparation_book.UID,
-                "CHECKOUT_CONSOLE_POD": name,
-                "CHECKOUT_GATEWAY_PRIVATE_ADDRESS": "127.0.0.1",
-                "PATH": os.pathsep.join((str(tools), os.environ["PATH"])),
-            }
-            pod = preparation_book.resource(
-                "Pod",
-                name,
-                status={
-                    "phase": "Running",
-                    "containerStatuses": [
-                        {
-                            "name": "console",
-                            "ready": True,
-                            "state": {"running": {}},
-                            "containerID": "containerd://" + "7" * 64,
-                        }
-                    ],
-                },
-            )
-            old_path = private / "current-pod.json"
-            new_path = private / "new-pod.json"
-            write_json(old_path, pod)
-            old_uid = pod["metadata"]["uid"]
-            pod["metadata"]["uid"] = preparation_book.uid("replacement-console")
-            write_json(new_path, pod)
-            owner_env |= {"FIXTURE_CURRENT_POD": str(old_path), "FIXTURE_NEW_POD": str(new_path)}
-            with laptop_gateway(private, owner_env) as (_, certificate, probes, _, port):
-                owner_env |= owner_exec_fixture(private, tools, port)
-                response = run_bash(command, ROOT, **owner_env)
-                self.assertEqual(response.returncode, 0, response.stderr)
-                result = json.loads(response.stdout)
-                self.assertEqual(result["console"]["podUID"], old_uid)
-                self.assertEqual(result["checks"]["issuer"]["certificateSha256"], certificate)
-                self.assertEqual(result["checks"]["api"]["status"], 401)
-                self.assertTrue(all("Authorization" not in headers for _, _, headers in probes))
-                Path(owner_env["FIXTURE_EXECUTED"]).unlink()
-                replaced = run_bash(command, ROOT, **(owner_env | {"FIXTURE_POD_REPLACED": "1"}))
-                self.assertNotEqual(replaced.returncode, 0)
-                self.assertEqual(replaced.stdout, "")
