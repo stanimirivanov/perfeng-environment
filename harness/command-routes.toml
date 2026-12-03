@@ -1452,8 +1452,8 @@ definition = "sha256:da1faf96c3eaf5ee388ad0d0199fc0fbdcf425a1f0ddac989c969eaf7ed
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-2"
 owner = "CI checkout and trust"
-purpose = "Check out the reviewed k8s-infrastructure source."
-definition = "sha256:75bb4fbb804c9cfa8773df8b473261047eb92f27d9c97d142a51938cc47a3e49"
+purpose = "Check out the reviewed k8s-infrastructure source and stage named checkout profile history."
+definition = "sha256:113830dd7317f253593bbecb0b86843932b1be7721d019e4a34dceb6b75cc9ae"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-3"
@@ -1464,8 +1464,8 @@ definition = "sha256:5846a60ca1daac744e3cfe2f69b8569585b9ad9b262b76c47f210322622
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-4"
 owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-k8s source."
-definition = "sha256:4d36ef2cf012ab22790a266da3fb0290060c0b62dce01a0899e9f956a20c49f3"
+purpose = "Check out the reviewed perfeng-k8s source and stage named packaging and provenance history."
+definition = "sha256:47facc81f6d6e0c3df9593834bfa772a3c61f3550432ce549126f06e1b74e2ee"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-5"
