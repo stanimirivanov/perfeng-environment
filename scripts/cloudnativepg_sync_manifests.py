@@ -89,9 +89,7 @@ def application_spec(revision: str) -> dict[str, Any]:
 def _cel_literal(value: Any) -> str:
     # CEL checks every collection's element types before evaluating dyn().
     if isinstance(value, dict):
-        entries = (
-            f"{json.dumps(key)}: dyn({_cel_literal(item)})" for key, item in value.items()
-        )
+        entries = (f"{json.dumps(key)}: dyn({_cel_literal(item)})" for key, item in value.items())
         return "{" + ", ".join(entries) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(f"dyn({_cel_literal(item)})" for item in value) + "]"
@@ -116,7 +114,7 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
             f"(request.userInfo.username == {json.dumps(ARGO_CONTROLLER)} && "
             "has(object.status.operationState) && "
             f"object.status.operationState.phase in {json.dumps(TERMINAL_PHASES)} && "
-            "object.status.operationState.operation == oldObject.operation)",
+            "dyn(object.status.operationState.operation) == dyn(oldObject.operation))",
             "Only the application controller may clear the matching terminal operation.",
         ),
         (
