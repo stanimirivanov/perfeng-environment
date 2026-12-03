@@ -13,6 +13,14 @@ from .kubernetes_benchmark_contract import document
 PORT = 18459
 CA_LIMIT = 65536
 METADATA_LIMIT = 1 << 20
+TRANSFER_ERRORS = {
+    18: "response was truncated",
+    28: "timed out",
+    35: "TLS handshake failed",
+    60: "TLS verification failed",
+    63: "exceeds its size bound",
+    77: "could not use the approved TLS CA",
+}
 
 
 def check_client() -> None:
@@ -107,11 +115,16 @@ def exchange(
                 capture_output=True,
                 timeout=15,
             )
-        except (OSError, subprocess.SubprocessError):
-            raise ValueError(f"{label} was interrupted or TLS verification failed") from None
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"{label} timed out") from None
+        except OSError:
+            raise ValueError(f"{label} could not start the HTTPS client") from None
         status = result.stdout.decode("ascii", errors="replace")
         if result.returncode:
-            raise ValueError(f"{label} was interrupted or TLS verification failed")
+            if result.returncode == 56 and status == expected_status:
+                raise ValueError(f"{label} response was truncated")
+            failure = TRANSFER_ERRORS.get(result.returncode, "did not receive a complete response")
+            raise ValueError(f"{label} {failure}")
         if status != expected_status:
             rendered = status if re.fullmatch(r"[1-5][0-9]{2}", status) else "unknown"
             raise ValueError(f"{label} returned HTTP {rendered}")

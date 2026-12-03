@@ -1,6 +1,7 @@
 """Run the named preparation guide against fixture-owned inputs."""
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -91,3 +92,41 @@ def make_review(output: Path) -> dict[str, list[dict[str, Any]]]:
                     f"Rendered {step} does not record the tested revision and lock"
                 )
     return rendered
+
+
+def local_create_tools(private: Path, kubeconfig: Path, path: str) -> dict[str, str]:
+    """Stub only the Docker and kind commands used to qualify the create target."""
+    tools = private / "tools"
+    tools.mkdir()
+    docker = tools / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  'context inspect --format {{json .Endpoints.docker.Host}}')\n"
+        '    printf \'"%s"\\n\' "$FIXTURE_DOCKER_ENDPOINT" ;;\n'
+        "  'info --format {{.ID}}') printf '%s\\n' \"$FIXTURE_DOCKER_DAEMON\" ;;\n"
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    kind = tools / "kind"
+    kind.write_text(
+        "#!/bin/sh\n"
+        "[ \"$*\" = 'get kubeconfig --name perfeng-checkout-439' ] || exit 2\n"
+        '/bin/cat "$FIXTURE_KIND_KUBECONFIG"\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o700)
+    kind.chmod(0o700)
+    kind_config = private / "kind.json"
+    config = json.loads(kubeconfig.read_bytes())
+    config.pop("users")
+    kind_config.write_text(json.dumps(config), encoding="utf-8")
+    return {
+        "PATH": os.pathsep.join((str(tools), path)),
+        "DOCKER_HOST": "",
+        "DOCKER_CONTEXT": "",
+        "FIXTURE_DOCKER_ENDPOINT": "unix:///fixture-docker.sock",
+        "FIXTURE_DOCKER_DAEMON": "fixture-private-daemon",
+        "FIXTURE_KIND_KUBECONFIG": str(kind_config),
+    }

@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 
 from . import cluster
 from .control_plane_health import parse_checkout_kubeconfig, selected_kubeconfig_entry
-from .named_install_substrate import Approval, LiveReads, authority_bytes, require_fields
+from .control_plane_release import CheckoutBinding
+from .named_install_substrate import LiveReads, authority_bytes, require_fields
 from .workspace import unique_object
 
 MAX_JOB_BYTES = 65536
@@ -22,13 +23,12 @@ CREATE_REFUSAL = (
 )
 
 
-def verify_create_target(kube: LiveReads, approval: Approval) -> None:
+def verify_create_target(kube: LiveReads, binding: CheckoutBinding, approved_daemon: str) -> None:
     """Match the active local daemon and kind trust to the approved API snapshot."""
-    binding = approval.binding
     with cluster.command_deadline(15), redirect_stdout(sys.stderr):
         cluster.verify_local_docker()
         daemon = cluster.run(["docker", "info", "--format", "{{.ID}}"]).strip()
-        if daemon != approval.daemon_id:
+        if daemon != approved_daemon:
             raise ValueError(
                 "The active local Docker daemon differs from the approved Docker daemon"
             )

@@ -224,8 +224,12 @@ def named_checkout_inputs(
 
 def load_lock(path: Path = DEFAULT_LOCK) -> DeploymentLock:
     """Load and strictly validate the deployment-lock document."""
-    content = path.resolve(strict=True).read_text(encoding="utf-8")
-    value = json.loads(content, object_pairs_hook=unique_object)
+    return parse_lock(path.resolve(strict=True).read_bytes())
+
+
+def parse_lock(content: bytes) -> DeploymentLock:
+    """Strictly validate one snapshot of a deployment-lock document."""
+    value = json.loads(content.decode("utf-8"), object_pairs_hook=unique_object)
     if (
         not isinstance(value, Mapping)
         or type(value.get("schemaVersion")) is not int

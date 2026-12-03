@@ -18,6 +18,7 @@ from pathlib import Path
 import yaml
 
 from . import control_plane_release as release
+from . import control_plane_runtime as runtime
 from . import gitops
 from . import named_checkout_report as report
 from . import named_checkout_run_https as https
@@ -25,22 +26,23 @@ from . import named_install_connectivity as connectivity
 from . import named_install_substrate as substrate
 from .control_plane_smoke import CANDIDATE_IMAGE
 from .kubernetes_benchmark_contract import document
+from .named_install_create import verify_create_target
 from .named_install_foundations import metadata_of, verify_application
 from .named_install_handoff import ROLE_NAME, encoded, locked_handoff, write_bytes, write_record
 
+LOCK_LIMIT = 65536
 
-def private_bytes(path: Path, maximum: int, label: str) -> bytes:
+
+def regular_bytes(path: Path, maximum: int, label: str, *, private: bool = False) -> bytes:
     try:
-        if path.absolute() != path.resolve():
+        if private and path.absolute() != path.resolve():
             raise ValueError
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.getuid()
-                or info.st_mode & 0o077
-                or info.st_nlink != 1
-                or info.st_size > maximum
+            if not stat.S_ISREG(info.st_mode) or info.st_size > maximum:
+                raise ValueError
+            if private and (
+                info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
             ):
                 raise ValueError
             raw = stream.read(maximum + 1)
@@ -48,7 +50,11 @@ def private_bytes(path: Path, maximum: int, label: str) -> bytes:
             raise ValueError
         return raw
     except (OSError, ValueError):
-        raise ValueError(f"Missing or invalid private {label}") from None
+        raise ValueError(f"Missing or invalid {label}") from None
+
+
+def private_bytes(path: Path, maximum: int, label: str) -> bytes:
+    return regular_bytes(path, maximum, f"private {label}", private=True)
 
 
 def private_record(path: Path, label: str) -> tuple[dict, str]:
@@ -62,6 +68,8 @@ def private_record(path: Path, label: str) -> tuple[dict, str]:
 @dataclass(frozen=True)
 class Selection:
     binding: release.CheckoutBinding
+    lock: release.DeploymentLock
+    bootstrap_sha: str
     identity: dict
     request: dict
     entry: dict
@@ -74,7 +82,8 @@ class Selection:
 
 def reviewed_package(lock: release.DeploymentLock, root: Path) -> tuple[dict, bytes, dict]:
     read = release.revision_reader(root, release.DEPLOYMENT_REPOSITORY, lock.deployment_revision)
-    registry = document(read(f"{lock.bundle_path}/registry.json"))
+    registry_bytes = read(f"{lock.bundle_path}/registry.json")
+    registry = document(registry_bytes)
     entries = registry.get("entries")
     if registry.get("schemaVersion") != 1 or not isinstance(entries, list) or len(entries) != 1:
         raise ValueError("Reviewed package must select exactly one checkout profile")
@@ -92,20 +101,13 @@ def reviewed_package(lock: release.DeploymentLock, root: Path) -> tuple[dict, by
     )
     if "perfeng:named-checkout" not in entry["principals"]:
         raise ValueError("Reviewed package does not admit the named checkout principal")
-    registry_files = {}
-    for path in (
-        "registry.json",
-        entry["policy"],
-        "jobs/checkout.json",
-        "jobs/analysis.yaml",
-        "jobs/reporting.yaml",
-    ):
-        reviewed = read(f"{lock.bundle_path}/{path}")
-        packaged = read(f"{lock.package_path}/files/{path}")
-        if reviewed != packaged:
-            raise ValueError("Published registry files differ from the reviewed checkout bundle")
-        registry_files[path.replace("/", "--")] = reviewed.decode("utf-8")
-    return entry, registry_files[entry["policy"].replace("/", "--")].encode(), registry_files
+    release.validate_deployment_source(lock, read)
+    runtime.validate_package_source(lock, read)
+    registry_files = {
+        path.replace("/", "--"): read(f"{lock.bundle_path}/{path}").decode("utf-8")
+        for path in runtime.selected_registry_paths(registry_bytes)
+    }
+    return entry, read(f"{lock.bundle_path}/{entry['policy']}"), registry_files
 
 
 def threshold_pass(policy: dict, baseline: dict) -> None:
@@ -132,9 +134,9 @@ def select(args: argparse.Namespace) -> Selection:
     if release.git(release.ROOT, "rev-parse", "HEAD").decode().strip() != revision:
         raise ValueError("Checkout HEAD differs from the approved Environment revision")
     baseline_path = release.ROOT / gitops.NAMED_CHECKOUT_LOCK
-    lock_path = args.lock
-    baseline_sha = hashlib.sha256(baseline_path.read_bytes()).hexdigest()
-    lock_raw = lock_path.read_bytes()
+    baseline_raw = regular_bytes(baseline_path, LOCK_LIMIT, "registered Deployment Lock")
+    baseline_sha = hashlib.sha256(baseline_raw).hexdigest()
+    lock_raw = regular_bytes(args.lock, LOCK_LIMIT, "Deployment Lock")
     lock_sha = hashlib.sha256(lock_raw).hexdigest()
     if (
         baseline_sha != gitops.NAMED_CHECKOUT_LOCK_SHA256
@@ -183,7 +185,9 @@ def select(args: argparse.Namespace) -> Selection:
     }
     approval_fields = {
         "owner",
+        "controlPlaneOwner",
         "controlPlaneApplicationUID",
+        "servingAdmissionReceiptSha256",
         "ciSubject",
         "ciClientId",
         "serviceIssuer",
@@ -194,6 +198,12 @@ def select(args: argparse.Namespace) -> Selection:
         approval, selection_identity, "Run approval differs from the bound target or evidence"
     )
     release.string(approval["owner"], ROLE_NAME, "Run approval owner")
+    release.string(approval["controlPlaneOwner"], ROLE_NAME, "approved Control Plane owner")
+    release.string(
+        approval["servingAdmissionReceiptSha256"],
+        release.SHA256,
+        "serving admission receipt digest",
+    )
     app_uid = release.string(
         approval["controlPlaneApplicationUID"], release.CLUSTER_UID, "Control Plane Application UID"
     )
@@ -205,10 +215,8 @@ def select(args: argparse.Namespace) -> Selection:
         "approved Service issuer",
     )
 
-    baseline = release.load_lock(baseline_path)
-    lock = release.load_lock(lock_path)
-    if lock_path.read_bytes() != lock_raw:
-        raise ValueError("Deployment Lock changed while being read")
+    baseline = release.parse_lock(baseline_raw)
+    lock = release.parse_lock(lock_raw)
     if (
         lock.image,
         lock.source_revision,
@@ -225,7 +233,11 @@ def select(args: argparse.Namespace) -> Selection:
         baseline.chart_version,
     ):
         raise ValueError("Run selection changes more than the named Runtime Input Package")
-    if lock.contracts_version != "registry" or lock.entry_contracts_versions != ("0.13.0",):
+    if (
+        lock.contracts_version != "registry"
+        or lock.entry_contracts_versions != ("0.13.0",)
+        or lock.bundle_path != f"bundles/local-kind-checkout/{lock.bundle_version}"
+    ):
         raise ValueError("Named Run selection must use the reviewed registry contracts version")
     entry, policy_raw, registry = reviewed_package(lock, args.k8s_root)
     policy = document(policy_raw)
@@ -235,21 +247,48 @@ def select(args: argparse.Namespace) -> Selection:
         if (
             entry != base_entry
             or lock.deployment_revision == baseline.deployment_revision
+            or lock.bundle_version == baseline.bundle_version
+            or lock.runtime_config_map != baseline.runtime_config_map
             or lock.registry_config_map == baseline.registry_config_map
-            or any(
-                value != base_registry[key]
-                for key, value in registry.items()
+            or {key: value for key, value in registry.items() if not key.startswith("policies--")}
+            != {
+                key: value
+                for key, value in base_registry.items()
                 if not key.startswith("policies--")
-            )
+            }
         ):
             raise ValueError(
                 "The second checkout pass requires its own reviewed package and unchanged profile"
             )
-        chart = lock.chart_path
-        if release.git(
-            args.k8s_root, "rev-parse", f"{lock.deployment_revision}:{chart}"
-        ) != release.git(args.k8s_root, "rev-parse", f"{baseline.deployment_revision}:{chart}"):
-            raise ValueError("The second policy selection changed the reviewed Control Plane chart")
+        release.git(
+            args.k8s_root,
+            "merge-base",
+            "--is-ancestor",
+            lock.package_provenance_revision,
+            lock.deployment_revision,
+        )
+        for previous, selected, message in (
+            (
+                f"{lock.package_provenance_revision}:{lock.bundle_path}",
+                f"{lock.deployment_revision}:{lock.bundle_path}",
+                "The second policy package does not match its provenance revision",
+            ),
+            (
+                f"{baseline.deployment_revision}:{baseline.chart_path}",
+                f"{lock.deployment_revision}:{lock.chart_path}",
+                "The second policy selection changed the reviewed Control Plane chart",
+            ),
+            (
+                f"{baseline.deployment_revision}:{baseline.bundle_path}/identities",
+                f"{lock.deployment_revision}:{lock.bundle_path}/identities",
+                "The second policy selection changed the reviewed checkout identities",
+            ),
+        ):
+            expected_tree, selected_tree = release.git(
+                args.k8s_root, "rev-parse", previous, selected
+            ).splitlines()
+            if expected_tree != selected_tree:
+                raise ValueError(message)
         threshold_pass(policy, document(base_policy_raw))
 
     policy_ref = {
@@ -302,6 +341,8 @@ def select(args: argparse.Namespace) -> Selection:
     }
     return Selection(
         binding,
+        lock,
+        receipt_digests["infrastructureArgoBootstrap"],
         selection_identity
         | {
             "approvalSha256": approval_sha,
@@ -309,7 +350,14 @@ def select(args: argparse.Namespace) -> Selection:
             "ciIssuer": connectivity.ISSUER,
             **{
                 field: approval[field]
-                for field in ("ciSubject", "ciClientId", "serviceIssuer", "serviceId")
+                for field in (
+                    "ciSubject",
+                    "ciClientId",
+                    "serviceIssuer",
+                    "serviceId",
+                    "controlPlaneOwner",
+                    "servingAdmissionReceiptSha256",
+                )
             },
         },
         request,
@@ -322,27 +370,95 @@ def select(args: argparse.Namespace) -> Selection:
     )
 
 
-def verify_active(kube: substrate.LiveReads, selection: Selection) -> None:
+def approved_daemon(path: Path, selection: Selection) -> str:
+    bootstrap, digest = private_record(path, "Infrastructure Argo CD bootstrap receipt")
+    if digest != selection.bootstrap_sha:
+        raise ValueError("Bootstrap receipt bytes differ from the approved checkout binding")
+    infrastructure = selection.lock.infrastructure
+    if infrastructure is None:
+        raise ValueError("The approved checkout requires the named Infrastructure selection")
+    return substrate.bootstrap_daemon(
+        bootstrap,
+        selection.binding,
+        selection.identity["environmentRevision"],
+        infrastructure.profile,
+        infrastructure.source_revision,
+    )
+
+
+def approved_admission(path: Path, selection: Selection) -> substrate.DeploymentPodIdentity:
+    evidence, digest = private_record(path, "Control Plane serving admission observation")
+    identity = selection.identity
+    message = "Control Plane serving admission observation differs from the approved selection"
+    if digest != identity["servingAdmissionReceiptSha256"]:
+        raise ValueError(message)
+    expected = {
+        key: identity[key]
+        for key in (
+            "schemaVersion",
+            "environmentRevision",
+            "checkoutBindingSha256",
+            "clusterUID",
+            "deploymentLockSha256",
+            "packageRevision",
+            "ciIssuer",
+            "ciSubject",
+            "ciClientId",
+            "serviceIssuer",
+            "serviceId",
+        )
+    } | {
+        "controlPlaneApplicationUID": selection.application_uid,
+        "owner": identity["controlPlaneOwner"],
+        "policy": selection.request["policy"],
+    }
+    release.mapping(
+        evidence,
+        set(expected)
+        | {"deploymentUID", "deploymentGeneration", "podUID", "containerID", "configSha256"},
+        "Control Plane serving admission observation",
+    )
+    substrate.require_fields(evidence, expected, message)
+    generation = evidence["deploymentGeneration"]
+    if type(generation) is not int or generation < 1:
+        raise ValueError(message)
+    release.string(evidence["configSha256"], release.SHA256, "serving admission config digest")
+    return substrate.DeploymentPodIdentity(
+        release.string(evidence["deploymentUID"], release.CLUSTER_UID, "serving Deployment UID"),
+        generation,
+        release.string(evidence["podUID"], release.CLUSTER_UID, "serving Pod UID"),
+        release.string(evidence["containerID"], substrate.CONTAINER_ID, "serving container ID"),
+    )
+
+
+def verify_active(
+    kube: substrate.LiveReads, selection: Selection, admission: substrate.DeploymentPodIdentity
+) -> None:
     app = verify_application(
         kube, selection.application, selection.application_uid, "perfeng-checkout-439-root"
     )
     chart = selection.application["spec"]["sources"][0]["helm"]["valuesObject"]
-    name = chart["registryConfigMap"]
-    config = kube.obj(
-        f"/api/v1/namespaces/perf-platform/configmaps/{name}",
-        "active checkout registry",
-        "ConfigMap",
-    )
-    message = "Active registry ConfigMap differs from the selected package"
-    metadata = metadata_of(config, name, "perf-platform", message)
-    substrate.require_fields(
-        metadata.get("annotations"),
-        {
-            "argocd.argoproj.io/tracking-id": f"{app}:/ConfigMap:perf-platform/{name}",
-        },
-        message,
-    )
-    substrate.require_fields(config, {"immutable": True, "data": selection.registry}, message)
+    for purpose, data in (
+        ("runtime", runtime.runtime_configuration(selection.lock)),
+        ("registry", selection.registry),
+    ):
+        name = chart[f"{purpose}ConfigMap"]
+        config = kube.obj(
+            f"/api/v1/namespaces/perf-platform/configmaps/{name}",
+            f"active checkout {purpose} ConfigMap",
+            "ConfigMap",
+        )
+        message = f"Active {purpose} ConfigMap differs from the selected package"
+        metadata = metadata_of(config, name, "perf-platform", message)
+        substrate.require_fields(
+            metadata.get("annotations"),
+            {
+                "argocd.argoproj.io/tracking-id": f"{app}:/ConfigMap:perf-platform/{name}",
+                "perfeng.io/deployment-revision": selection.lock.package_provenance_revision,
+            },
+            message,
+        )
+        substrate.require_fields(config, {"immutable": True, "data": data}, message)
     serving = kube.obj(
         "/apis/apps/v1/namespaces/perf-platform/deployments/control-plane",
         "active Control Plane Deployment",
@@ -377,11 +493,29 @@ def verify_active(kube: substrate.LiveReads, selection: Selection) -> None:
     volumes = {volume["name"]: volume for volume in template["volumes"]}
     if (
         container["image"] != chart["image"]
-        or volumes.get("registry", {}).get("configMap", {}).get("name") != name
+        or container.get("envFrom")
+        != [
+            {"configMapRef": {"name": chart["runtimeConfigMap"]}},
+            {"secretRef": {"name": chart["runtimeSecret"]}},
+        ]
+        or volumes.get("registry", {}).get("configMap", {}).get("name")
+        != chart["registryConfigMap"]
         or volumes.get("named-checkout", {}).get("secret", {}).get("secretName")
         != chart["namedCheckoutSecret"]
     ):
         raise ValueError(message)
+    substrate.verify_deployment_pod(
+        kube,
+        metadata,
+        admission,
+        namespace="perf-platform",
+        name="control-plane",
+        labels={
+            "app.kubernetes.io/instance": "control-plane",
+            "app.kubernetes.io/name": "perfeng-control-plane",
+        },
+        mismatch="Control Plane serving admission observation differs from the current workload",
+    )
 
 
 ACTIVE = {
@@ -473,8 +607,11 @@ def submit(
         raise ValueError(
             "Dedicated CI bearer claims differ from the approved issuer, subject or client"
         ) from None
+    admission = approved_admission(args.admission_receipt, selected)
+    daemon = approved_daemon(args.bootstrap_receipt, selected)
     # The Control Plane authenticates the signature and admits this exact request.
-    verify_active(kube, selected)
+    verify_active(kube, selected, admission)
+    verify_create_target(kube, selected.binding, daemon)
     substrate.verify_live_identity(kube, selected.binding)
     with locked_attempt(args.attempt, create=True) as attempt:
         body = encoded(selected.request)
@@ -548,6 +685,7 @@ def identify_attempt(
         "attemptSha256": pending_sha,
         "requestSha256": receipt["requestSha256"],
         "idempotencyKey": receipt["idempotencyKey"],
+        "owner": selection["controlPlaneOwner"],
         **{
             key: selection[key]
             for key in ("ciIssuer", "ciSubject", "ciClientId", "serviceIssuer", "serviceId")
@@ -555,13 +693,12 @@ def identify_attempt(
     }
     release.mapping(
         proof,
-        set(expected_proof) | {"runId", "createdAt", "source", "owner"},
+        set(expected_proof) | {"runId", "createdAt", "source"},
         "original-attempt receipt",
     )
     substrate.require_fields(
         proof, expected_proof, "Independent owner correlation differs from the original CI attempt"
     )
-    release.string(proof.get("owner"), ROLE_NAME, "original-attempt evidence owner")
     release.string(
         proof.get("source"), re.compile(r"[ -~]{1,256}"), "original-attempt evidence source"
     )
@@ -576,25 +713,40 @@ def identify_attempt(
 
 def observe(console: https.Console, path: str, acknowledgement: dict) -> dict:
     deadline = time.monotonic() + 180
+    last_progress = 0.0
+    previous_state = None
     revision = acknowledgement["revision"]
     if type(revision) is not int or revision < 1:
         raise ValueError("Invalid original Run revision")
+    created = instant(acknowledgement["createdAt"])
     while True:
         current = console.read(path)
         state = current.get("state")
         observed_revision = current.get("revision")
         if (
             current.get("id") != acknowledgement["runId"]
-            or instant(current.get("createdAt")) != instant(acknowledgement["createdAt"])
+            or instant(current.get("createdAt")) != created
+            or not isinstance(state, str)
             or state not in ACTIVE | TERMINAL
             or type(observed_revision) is not int
             or observed_revision < revision
         ):
             raise ValueError("Authenticated Run identity, creation time, state or revision differs")
         if state in TERMINAL:
-            return current
-        if time.monotonic() >= deadline:
+            return {
+                "id": acknowledgement["runId"],
+                "createdAt": created.astimezone(UTC).isoformat(),
+                "state": state,
+            }
+        now = time.monotonic()
+        if now >= deadline:
             raise ValueError("Run is still active. Resume the original attempt")
+        if state != previous_state or observed_revision != revision or now - last_progress >= 10:
+            print(
+                f"Waiting for Run {acknowledgement['runId']} ({state})", file=sys.stderr, flush=True
+            )
+            last_progress = now
+        previous_state = state
         revision = observed_revision
         time.sleep(2)
 
@@ -618,7 +770,6 @@ def resume(args: argparse.Namespace, selected: Selection, ca: bytes) -> dict:
             raise ValueError(f"Run ended in {run['state']}; no checkout verdict")
         artifacts = console.read(path + "/artifacts")
         claim, candidate = report.registrations(run_id, artifacts)
-        retain(attempt / "artifacts.json", encoded(artifacts))
         content = console.original(f"{path}/artifacts/{claim['id']}/original-report", claim)
         decision = report.verify(
             content,
@@ -629,6 +780,7 @@ def resume(args: argparse.Namespace, selected: Selection, ca: bytes) -> dict:
             selected.policy,
             report.load_schemas(args.contracts_root),
         )
+        retain(attempt / "artifacts.json", encoded({"artifacts": [claim, candidate]}))
         retain(attempt / "original-report.json", content)
         result = {
             "status": "verified",
@@ -649,8 +801,9 @@ def operate(args: argparse.Namespace) -> dict:
     selected = select(args)
     common = (args.attempt, args.kubeconfig, args.laptop_ca)
     credentials = (args.ci_bearer_file, args.console_session_file, args.original_attempt_receipt)
+    submission_evidence = (args.bootstrap_receipt, args.admission_receipt)
     if args.action == "preview":
-        if args.execute or any(common + credentials):
+        if args.execute or any(common + credentials + submission_evidence):
             raise ValueError("Preview uses only local approved selection inputs")
         return {
             "status": "preview",
@@ -662,10 +815,17 @@ def operate(args: argparse.Namespace) -> dict:
             "Live commands require explicit execution, attempt, dedicated kubeconfig and approved CA"
         )
     if args.action == "submit" and (
-        not args.ci_bearer_file or args.console_session_file or args.original_attempt_receipt
+        not args.ci_bearer_file
+        or not all(submission_evidence)
+        or args.console_session_file
+        or args.original_attempt_receipt
     ):
-        raise ValueError("Submission requires only the dedicated CI credential")
-    if args.action == "resume" and (not args.console_session_file or args.ci_bearer_file):
+        raise ValueError(
+            "Submission requires the dedicated CI credential and approved bootstrap and admission evidence"
+        )
+    if args.action == "resume" and (
+        not args.console_session_file or args.ci_bearer_file or any(submission_evidence)
+    ):
         raise ValueError("Resume requires only an approved Console session for scoped reads")
     https.check_client()
     ca = connectivity.laptop_ca(args.laptop_ca, selected.ca_digest)
@@ -691,7 +851,15 @@ def main() -> int:
         "policy-receipt",
     ):
         parser.add_argument("--" + option, required=True, type=Path)
-    for option in ("attempt", "kubeconfig", "laptop-ca", "ci-bearer-file", "console-session-file"):
+    for option in (
+        "attempt",
+        "kubeconfig",
+        "laptop-ca",
+        "ci-bearer-file",
+        "console-session-file",
+        "bootstrap-receipt",
+        "admission-receipt",
+    ):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument(
         "--original-attempt-receipt", type=lambda value: Path(value) if value else None

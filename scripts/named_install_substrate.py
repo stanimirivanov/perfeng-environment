@@ -55,7 +55,7 @@ REPO_SERVER = "argocd-repo-server"
 
 
 @dataclass(frozen=True)
-class RepoServerIdentity:
+class DeploymentPodIdentity:
     deployment_uid: str
     deployment_generation: int
     pod_uid: str
@@ -70,7 +70,7 @@ class Approval:
     binding_sha: str
     receipt_digests: dict[str, str]
     profile: dict[str, Any]
-    repo_server: RepoServerIdentity
+    repo_server: DeploymentPodIdentity
     daemon_id: str
     private_gateway_address: str | None
 
@@ -176,7 +176,7 @@ def check_qualification(qualification: dict, binding: CheckoutBinding, profile: 
 
 def check_source_access(
     value: dict, identity: dict, expected: set[tuple[str, str]]
-) -> RepoServerIdentity:
+) -> DeploymentPodIdentity:
     mapping(
         value, set(identity) | {"repoServer", "sources", "outcome"}, "Argo CD source access receipt"
     )
@@ -204,12 +204,34 @@ def check_source_access(
     generation = server["deploymentGeneration"]
     if type(generation) is not int or generation < 1:
         raise ValueError("Invalid Argo CD repo-server Deployment generation")
-    return RepoServerIdentity(
+    return DeploymentPodIdentity(
         string(server["deploymentUID"], CLUSTER_UID, "Argo CD repo-server Deployment UID"),
         generation,
         string(server["podUID"], CLUSTER_UID, "Argo CD repo-server Pod UID"),
         string(server["containerID"], CONTAINER_ID, "Argo CD repo-server container identity"),
     )
+
+
+def bootstrap_daemon(
+    bootstrap: dict, binding: CheckoutBinding, revision: str, profile: str, provider_revision: str
+) -> str:
+    """Return the daemon identity from an approved receipt for this target."""
+    require_fields(
+        bootstrap,
+        {
+            "schemaVersion": 1,
+            "target": REGISTRATION,
+            "profile": profile,
+            "environmentRevision": revision,
+            "providerRevision": provider_revision,
+            "kubeSystemUid": binding.cluster_uid,
+            "controllerRollouts": 7,
+            "emptyServerSideDiff": True,
+        },
+        "Infrastructure Argo CD bootstrap differs from the approved target or did not complete",
+    )
+    string(bootstrap.get("manifestSha256"), SHA256, "Infrastructure Argo CD manifest SHA-256")
+    return string(bootstrap.get("daemonId"), DAEMON_ID, "approved Docker daemon ID")
 
 
 def approved_inputs(
@@ -235,22 +257,13 @@ def approved_inputs(
     check_qualification(qualification, binding, profile)
     listener = qualification["capabilities"]["network"].get("listener")
     private_address = listener.get("privateAddress") if isinstance(listener, dict) else None
-    bootstrap = approved_receipt("infrastructureArgoBootstrap")
-    require_fields(
-        bootstrap,
-        {
-            "schemaVersion": 1,
-            "target": REGISTRATION,
-            "profile": profile["cluster"]["profile"],
-            "environmentRevision": revision,
-            "providerRevision": profile["source"]["gitSha"],
-            "kubeSystemUid": binding.cluster_uid,
-            "controllerRollouts": 7,
-            "emptyServerSideDiff": True,
-        },
-        "Infrastructure Argo CD bootstrap differs from the approved target or did not complete",
+    daemon = bootstrap_daemon(
+        approved_receipt("infrastructureArgoBootstrap"),
+        binding,
+        revision,
+        profile["cluster"]["profile"],
+        profile["source"]["gitSha"],
     )
-    string(bootstrap.get("manifestSha256"), SHA256, "Infrastructure Argo CD manifest SHA-256")
     source_identity = {
         "schemaVersion": 1,
         "target": REGISTRATION,
@@ -270,7 +283,7 @@ def approved_inputs(
         dict(digests),
         profile["cluster"],
         server,
-        string(bootstrap.get("daemonId"), DAEMON_ID, "approved Docker daemon ID"),
+        daemon,
         private_address if isinstance(private_address, str) else None,
     )
 
@@ -540,63 +553,75 @@ def verify_argo(kube: LiveReads) -> dict:
     return repo_server
 
 
-def controller(metadata: dict, kind: str) -> dict:
+def controller(metadata: dict, kind: str, mismatch: str) -> dict:
     owners = [
         owner for owner in metadata.get("ownerReferences", []) if owner.get("controller") is True
     ]
     if len(owners) != 1:
-        raise ValueError("Argo CD repo-server has ambiguous workload ownership")
+        raise ValueError(mismatch)
     require_fields(
         owners[0],
         {"apiVersion": "apps/v1", "kind": kind},
-        "Argo CD repo-server has an unexpected workload owner",
+        mismatch,
     )
     return owners[0]
 
 
-def verify_repo_server(kube: LiveReads, metadata: dict, evidence: RepoServerIdentity) -> None:
-    stale = "Argo CD source access receipt does not match the live repo-server identity"
+def verify_deployment_pod(
+    kube: LiveReads,
+    metadata: dict,
+    evidence: DeploymentPodIdentity,
+    *,
+    namespace: str,
+    name: str,
+    labels: dict[str, str],
+    mismatch: str,
+) -> None:
+    """Verify that the single Ready, owned container is the approved instance."""
     require_fields(
         metadata,
         {"uid": evidence.deployment_uid, "generation": evidence.deployment_generation},
-        stale,
+        mismatch,
     )
-    query = urlencode({"labelSelector": f"app.kubernetes.io/name={REPO_SERVER}"})
-    pods = kube.obj(f"{ARGO_NAMESPACE}/pods?{query}", "Argo CD repo-server Pods", "PodList").get(
+    query = urlencode(
+        {"labelSelector": ",".join(f"{key}={value}" for key, value in labels.items())}
+    )
+    pods = kube.obj(f"/api/v1/namespaces/{namespace}/pods?{query}", f"{name} Pods", "PodList").get(
         "items"
     )
     if not isinstance(pods, list) or len(pods) != 1:
-        raise ValueError("Argo CD repo-server Pod inventory is missing or ambiguous")
+        raise ValueError(f"{name} Pod inventory is missing or ambiguous")
     pod = pods[0]
     pod_meta = pod.get("metadata", {})
-    require_fields(pod_meta, {"namespace": "argocd", "uid": evidence.pod_uid}, stale)
+    require_fields(pod_meta, {"namespace": namespace, "uid": evidence.pod_uid}, mismatch)
+    require_fields(pod_meta.get("labels"), labels, mismatch)
     status = pod.get("status", {})
     if pod_meta.get("deletionTimestamp") or status.get("phase") != "Running" or not ready(status):
-        raise ValueError("Argo CD repo-server Pod is not Ready")
-    statuses = [
-        item for item in status.get("containerStatuses", []) if item.get("name") == REPO_SERVER
-    ]
+        raise ValueError(f"{name} Pod is not Ready")
+    statuses = [item for item in status.get("containerStatuses", []) if item.get("name") == name]
     if len(statuses) != 1:
-        raise ValueError("Argo CD repo-server container inventory is missing or ambiguous")
-    require_fields(statuses[0], {"ready": True, "containerID": evidence.container_id}, stale)
+        raise ValueError(f"{name} container inventory is missing or ambiguous")
+    require_fields(statuses[0], {"ready": True, "containerID": evidence.container_id}, mismatch)
 
-    owner = controller(pod_meta, "ReplicaSet")
-    replica_name = string(owner.get("name"), CLUSTER_NAME, "Argo CD repo-server ReplicaSet name")
-    replica_uid = string(owner.get("uid"), CLUSTER_UID, "Argo CD repo-server ReplicaSet UID")
+    owner = controller(pod_meta, "ReplicaSet", mismatch)
+    replica_name = string(owner.get("name"), CLUSTER_NAME, f"{name} ReplicaSet name")
+    replica_uid = string(owner.get("uid"), CLUSTER_UID, f"{name} ReplicaSet UID")
     replica = kube.obj(
-        f"{ARGO_WORKLOADS}/replicasets/{replica_name}",
-        "Argo CD repo-server ReplicaSet",
+        f"/apis/apps/v1/namespaces/{namespace}/replicasets/{replica_name}",
+        f"{name} ReplicaSet",
         "ReplicaSet",
         "apps/v1",
     )
     replica_meta = replica.get("metadata", {})
     require_fields(
-        replica_meta, {"name": replica_name, "namespace": "argocd", "uid": replica_uid}, stale
+        replica_meta, {"name": replica_name, "namespace": namespace, "uid": replica_uid}, mismatch
     )
+    if replica_meta.get("deletionTimestamp"):
+        raise ValueError(mismatch)
     require_fields(
-        controller(replica_meta, "Deployment"),
-        {"name": REPO_SERVER, "uid": evidence.deployment_uid},
-        stale,
+        controller(replica_meta, "Deployment", mismatch),
+        {"name": name, "uid": evidence.deployment_uid},
+        mismatch,
     )
 
 
@@ -628,7 +653,15 @@ def verify_observations(kube: LiveReads, approval: Approval) -> None:
     except (AttributeError, KeyError, TypeError):
         raise ValueError("Argo CD readiness response is missing or ambiguous") from None
     try:
-        verify_repo_server(kube, repo_server, approval.repo_server)
+        verify_deployment_pod(
+            kube,
+            repo_server,
+            approval.repo_server,
+            namespace="argocd",
+            name=REPO_SERVER,
+            labels={"app.kubernetes.io/name": REPO_SERVER},
+            mismatch="Argo CD source access receipt does not match the live repo-server identity",
+        )
     except (AttributeError, KeyError, TypeError):
         raise ValueError("Argo CD repo-server identity response is missing or ambiguous") from None
     verify_live_identity(kube, approval.binding)

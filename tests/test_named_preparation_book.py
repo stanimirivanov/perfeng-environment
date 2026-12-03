@@ -14,7 +14,14 @@ from uuid import NAMESPACE_URL, uuid5
 import yaml
 
 from tests import test_named_install_book as substrate_book
-from tests.named_checkout_book import ROOT, STEPS, book_blocks, make_review, run_bash
+from tests.named_checkout_book import (
+    ROOT,
+    STEPS,
+    book_blocks,
+    local_create_tools,
+    make_review,
+    run_bash,
+)
 from tests.named_checkout_kube_api import UID
 from tests.test_named_install_book import LOCK_SHA, substrate_command, write_json
 
@@ -284,44 +291,13 @@ class NamedPreparationBookTests(unittest.TestCase):
             handoff = private / "preparation"
             handoff.mkdir(mode=0o700)
             (handoff / "journal").mkdir(mode=0o700)
-            tools = private / "tools"
-            tools.mkdir()
-            docker = tools / "docker"
-            docker.write_text(
-                "#!/bin/sh\n"
-                'case "$*" in\n'
-                "  'context inspect --format {{json .Endpoints.docker.Host}}')\n"
-                '    printf \'"%s"\\n\' "$FIXTURE_DOCKER_ENDPOINT" ;;\n'
-                "  'info --format {{.ID}}') printf '%s\\n' \"$FIXTURE_DOCKER_DAEMON\" ;;\n"
-                "  *) exit 2 ;;\n"
-                "esac\n",
-                encoding="utf-8",
-            )
-            kind = tools / "kind"
-            kind.write_text(
-                "#!/bin/sh\n"
-                "[ \"$*\" = 'get kubeconfig --name perfeng-checkout-439' ] || exit 2\n"
-                '/bin/cat "$FIXTURE_KIND_KUBECONFIG"\n',
-                encoding="utf-8",
-            )
-            docker.chmod(0o700)
-            kind.chmod(0o700)
-            kind_config = private / "kind.json"
-            config = json.loads(Path(env["CHECKOUT_KUBECONFIG"]).read_bytes())
-            config.pop("users")
-            write_json(kind_config, config)
             env |= {
                 "CHECKOUT_HANDOFF": str(handoff),
                 "CHECKOUT_INSTALLER": "first-installer",
                 "CHECKOUT_PRIOR_CHECKPOINT": env["CHECKOUT_FIRST_CHECKPOINT"],
                 "CHECKOUT_PREPARATION_CHECKPOINT": str(handoff / "complete.json"),
-                "PATH": os.pathsep.join((str(tools), os.environ["PATH"])),
-                "DOCKER_HOST": "",
-                "DOCKER_CONTEXT": "",
-                "FIXTURE_DOCKER_ENDPOINT": "unix:///fixture-docker.sock",
-                "FIXTURE_DOCKER_DAEMON": "fixture-private-daemon",
-                "FIXTURE_KIND_KUBECONFIG": str(kind_config),
             }
+            env |= local_create_tools(private, Path(env["CHECKOUT_KUBECONFIG"]), os.environ["PATH"])
             datastores = foundations(env, responses)
 
             ca_name = "perfeng-checkout-439-postgres-ca"

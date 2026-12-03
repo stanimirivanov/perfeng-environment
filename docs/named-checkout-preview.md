@@ -947,6 +947,7 @@ JSON file in the private handoff. The approval records these fields.
 | `schemaVersion`, `environmentRevision`, `checkoutBindingSha256`, `clusterUID` | Completed workload checkpoint for this target |
 | `deploymentLockSha256`, `workloadCheckpointSha256`, `policyReadReceiptSha256` | SHA-256 of the exact selected lock, completed workload checkpoint and storage owner's verified policy receipt bytes |
 | `owner`, `controlPlaneApplicationUID` | Approving Operations owner and UID of the bound Control Plane Application |
+| `controlPlaneOwner`, `servingAdmissionReceiptSha256` | Independently approved Control Plane owner and SHA-256 of their exact serving admission observation bytes |
 | `ciSubject`, `ciClientId`, `serviceIssuer`, `serviceId` | Exact signed machine subject, unprefixed client ID and enforced Service tuple from the approved named admission configuration |
 
 Set `CHECKOUT_WORKLOAD_CHECKPOINT`, `CHECKOUT_POLICY_BYTES` and
@@ -968,14 +969,39 @@ Set `CHECKOUT_RUN_ATTEMPT` to an unused directory path in the owner-only
 handoff. Set `CHECKOUT_CI_BEARER_FILE` to a mode-0600 file provisioned through
 the approved dedicated CI credential delivery path. It contains only the
 short-lived bearer token. Keep the token out of command history and logs.
-The dedicated Kubernetes context needs read access to the `kube-system`
-namespace, the named Control Plane Application, its Deployment and selected
-registry ConfigMap. The laptop uses the approved Gateway CA, curl 8.4 or newer, and the bound
-loopback Gateway on port `18459`.
+Set `CHECKOUT_ARGO_BOOTSTRAP_RECEIPT` to the owner-only
+`bootstrapped.json` already bound by `CHECKOUT_BINDING`. Submit from the
+approved Docker daemon and named kind cluster. The dedicated Kubernetes
+context needs read access to the `kube-system` namespace, the named Control
+Plane Application, its Deployment, ReplicaSet, Pods and selected registry
+ConfigMap. Use the approved laptop Gateway CA, curl 8.4 or newer and the
+bound loopback Gateway on port `18459`.
+
+Have the approved Control Plane owner independently confirm the private
+named admission configuration used at startup by the current Ready Control
+Plane container. The owner checks the deployed CI actor, Service tuple and
+exact policy reference against the planned selection. Preserve that
+configuration and serving identity through submission. If they change,
+obtain a fresh observation and approval before any new submission. Have the
+owner record only the following fields in the owner-only
+`CHECKOUT_SERVING_ADMISSION_RECEIPT` file. Operations approves its exact
+digest before submission.
+
+| Fields | Source |
+| --- | --- |
+| `schemaVersion`, `environmentRevision`, `checkoutBindingSha256`, `clusterUID`, `deploymentLockSha256` | Version `1` and the bound target and approved selection |
+| `packageRevision`, `controlPlaneApplicationUID` | Selected Packaging Git revision and UID of the bound Application |
+| `deploymentUID`, `deploymentGeneration`, `podUID`, `containerID` | Current Ready workload and the exact running Control Plane container whose startup configuration the owner verified |
+| `configSha256` | SHA-256 of the precise private admission configuration used by that container |
+| `ciIssuer`, `ciSubject`, `ciClientId`, `serviceIssuer`, `serviceId`, `policy` | Observed CI issuer, signed subject, unprefixed client ID, enforced Service tuple and exact `id`, `version` and `sha256` policy reference |
+| `owner` | Exact approved Control Plane owner |
+
+Keep the observation in the private handoff. The verifier needs only
+the restricted Kubernetes reads and the sanitized observation.
 
 Run the submission command once for the selection. It checks the current
-Application pins, immutable registry bytes and the Ready Control Plane
-Deployment before saving a private attempt. A valid acknowledgement
+Application pins, immutable registry bytes and the observed Ready Control
+Plane container before saving a private attempt. A valid acknowledgement
 identifies the Run. [Named CI admission]
 
 ```bash
@@ -988,6 +1014,8 @@ identifies the Run. [Named CI admission]
     --contracts-root "$CONTRACTS_ROOT" --policy-bytes "$CHECKOUT_POLICY_BYTES" \
     --policy-receipt "$CHECKOUT_POLICY_RECEIPT" --attempt "$CHECKOUT_RUN_ATTEMPT" \
     --kubeconfig "$CHECKOUT_KUBECONFIG" --laptop-ca "$CHECKOUT_LAPTOP_CA" \
+    --bootstrap-receipt "$CHECKOUT_ARGO_BOOTSTRAP_RECEIPT" \
+    --admission-receipt "$CHECKOUT_SERVING_ADMISSION_RECEIPT" \
     --ci-bearer-file "$CHECKOUT_CI_BEARER_FILE"
 )
 ```
@@ -1018,7 +1046,7 @@ the following fields.
 | `schemaVersion`, `attemptSha256` | Version `1` and SHA-256 of the exact private `attempt.json` |
 | `idempotencyKey`, `requestSha256` | Same accepted key and request as the attempt. The SHA-256 covers the request serialized as UTF-8 JSON with sorted keys, compact separators, ASCII escapes and a final newline |
 | `ciIssuer`, `ciSubject`, `ciClientId`, `serviceIssuer`, `serviceId` | Independently observed original CI actor, caller (unprefixed client ID) and Service tuple |
-| `runId`, `createdAt`, `source`, `owner` | Confirmed Run ID, its creation timestamp with offset, independent evidence reference and accountable owner |
+| `runId`, `createdAt`, `source`, `owner` | Confirmed Run ID, its creation timestamp with offset, independent evidence reference and exact `controlPlaneOwner` from the approval |
 
 If the owner cannot establish one original Run, keep the attempt unresolved.
 Resume only sends authenticated reads. It compares the confirmed Run's
@@ -1041,7 +1069,8 @@ identity and creation time before using its evidence. [Original-attempt recovery
 
 A verified Run returns the policy and original report identifiers, exact
 byte count and SHA-256, and the p95 observation. The private attempt retains
-the response registrations and original evidence. `MET` and `EXCEEDED` are
+the verified report and candidate registrations and the exact original bytes.
+Polling progress goes to stderr. `MET` and `EXCEEDED` are
 decisive for the selected p95 rule. `UNRESOLVED` reports inconclusive evidence.
 After a denied or interrupted read, renew authorized Console access or restore
 the verified route and rerun `resume` with the original inputs. See
@@ -1052,22 +1081,110 @@ the verified route and rerun `resume` with the original inputs. See
 Keep the first attempt, lock, owner approvals, receipt and exact bytes.
 Wait for the reviewed checkout-only package from [Packaging #78]. The second
 policy has its own version and changes the checkout p95 maximum. The
-registry profile, other rules, named images and chart stay fixed. Use the
-[existing conditional publication and readback
-procedure](policy-publication.md) through the approved named storage owner
-route if separately authorized. Use a create-only conditional write to the
-new version's key, followed by the same exact, bounded restricted read as
-in preparation. Use the reviewed new package revision, exact SHA-256 and
-byte count to obtain owner evidence for the new object and retain its bytes.
+registry profile, other rules, named images and chart stay fixed.
+
+The Storage owner uses the approved named SeaweedFS route in
+`CHECKOUT_STORE_ENDPOINT`. For the reviewed second package, set
+`CHECKOUT_NEXT_POLICY_REVISION` to the Packaging commit in the new lock,
+`CHECKOUT_NEXT_POLICY_BUNDLE` to its runtime bundle path, and
+`CHECKOUT_NEXT_POLICY_VERSION`, `CHECKOUT_NEXT_POLICY_SHA256` and
+`CHECKOUT_NEXT_POLICY_SIZE` to the independently reviewed policy version,
+SHA-256 and byte count. Set `CHECKOUT_NEXT_POLICY_SOURCE` to an unused path
+in the owner-only review directory. Extract the reviewed bytes from the
+pinned Git object.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  [[ "$CHECKOUT_NEXT_POLICY_REVISION" =~ ^[a-f0-9]{40}$ ]]
+  [[ "$CHECKOUT_NEXT_POLICY_BUNDLE" =~ ^bundles/local-kind-checkout/[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ "$CHECKOUT_NEXT_POLICY_SIZE" =~ ^[1-9][0-9]{0,6}$ ]]
+  test "$CHECKOUT_NEXT_POLICY_SIZE" -le 1048576
+  temporary=$(mktemp -d -- "$CHECKOUT_REVIEW_DIR/.checkout-policy.XXXXXXXX")
+  trap 'rm -rf -- "$temporary"' EXIT
+
+  GIT_ALLOW_PROTOCOL= GIT_NO_REPLACE_OBJECTS=1 timeout --kill-after=5s 30s git -C "$K8S_ROOT" \
+    show "$CHECKOUT_NEXT_POLICY_REVISION:$CHECKOUT_NEXT_POLICY_BUNDLE/policies/checkout-smoke.json" \
+    > "$temporary/reviewed.json"
+  test "$(wc -c < "$temporary/reviewed.json")" -eq "$CHECKOUT_NEXT_POLICY_SIZE"
+  test "$(sha256sum < "$temporary/reviewed.json")" = "$CHECKOUT_NEXT_POLICY_SHA256  -"
+  ln -T -- "$temporary/reviewed.json" "$CHECKOUT_NEXT_POLICY_SOURCE"
+)
+```
+
+For separately authorized initial publication, use the restricted
+`CHECKOUT_NEXT_POLICY_PUBLISHER` AWS profile. The conditional write creates
+the new version's object only when its key is absent. If the key already
+exists or the write acknowledgement is uncertain, use the restricted read
+to resolve the stored object before taking further action.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  [[ "$CHECKOUT_NEXT_POLICY_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  test "$(sha256sum < "$CHECKOUT_NEXT_POLICY_SOURCE")" = "$CHECKOUT_NEXT_POLICY_SHA256  -"
+  AWS_MAX_ATTEMPTS=1 timeout --kill-after=5s 30s aws \
+    --profile "$CHECKOUT_NEXT_POLICY_PUBLISHER" --endpoint-url "$CHECKOUT_STORE_ENDPOINT" \
+    --no-cli-pager --cli-connect-timeout 5 --cli-read-timeout 10 s3api put-object \
+    --bucket perfeng-artifacts \
+    --key "policies/checkout-api/$CHECKOUT_NEXT_POLICY_VERSION/performance-policy.json" \
+    --body "$CHECKOUT_NEXT_POLICY_SOURCE" --if-none-match '*' --content-type application/json \
+    --metadata "policy-id=checkout-api,policy-version=$CHECKOUT_NEXT_POLICY_VERSION,sha256=$CHECKOUT_NEXT_POLICY_SHA256,format=policy/v1" \
+    > /dev/null
+)
+```
+
+With the restricted `CHECKOUT_NEXT_POLICY_READER` AWS profile, read one
+bounded range from the named object and retain the exact bytes at an unused
+`CHECKOUT_POLICY_BYTES` path.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  [[ "$CHECKOUT_NEXT_POLICY_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ "$CHECKOUT_NEXT_POLICY_SIZE" =~ ^[1-9][0-9]{0,6}$ ]]
+  test "$CHECKOUT_NEXT_POLICY_SIZE" -le 1048576
+  test "$(wc -c < "$CHECKOUT_NEXT_POLICY_SOURCE")" -eq "$CHECKOUT_NEXT_POLICY_SIZE"
+  test "$(sha256sum < "$CHECKOUT_NEXT_POLICY_SOURCE")" = "$CHECKOUT_NEXT_POLICY_SHA256  -"
+  temporary=$(mktemp -d -- "$CHECKOUT_REVIEW_DIR/.checkout-policy.XXXXXXXX")
+  trap 'rm -rf -- "$temporary"' EXIT
+
+  observed=$(AWS_MAX_ATTEMPTS=1 timeout --kill-after=5s 30s aws \
+    --profile "$CHECKOUT_NEXT_POLICY_READER" --endpoint-url "$CHECKOUT_STORE_ENDPOINT" \
+    --no-cli-pager --cli-connect-timeout 5 --cli-read-timeout 10 s3api get-object \
+    --bucket perfeng-artifacts \
+    --key "policies/checkout-api/$CHECKOUT_NEXT_POLICY_VERSION/performance-policy.json" \
+    --range "bytes=0-$CHECKOUT_NEXT_POLICY_SIZE" --output text \
+    --query '[ContentRange,ContentType,Metadata."policy-id",Metadata."policy-version",Metadata.sha256,Metadata.format]' \
+    "$temporary/observed.json")
+  content_range="bytes 0-$((CHECKOUT_NEXT_POLICY_SIZE - 1))/$CHECKOUT_NEXT_POLICY_SIZE"
+  expected=$(printf '%s\tapplication/json\tcheckout-api\t%s\t%s\tpolicy/v1' \
+    "$content_range" "$CHECKOUT_NEXT_POLICY_VERSION" "$CHECKOUT_NEXT_POLICY_SHA256")
+  test "$observed" = "$expected"
+  cmp -s -- "$CHECKOUT_NEXT_POLICY_SOURCE" "$temporary/observed.json"
+  ln -T -- "$temporary/observed.json" "$CHECKOUT_POLICY_BYTES"
+)
+```
+
+Record a new private verified read receipt using the common binding and
+datastore fields from preparation. Use the new package revision, exact digest,
+versioned key and verified Content-Range. Set `CHECKOUT_POLICY_RECEIPT` to
+that receipt.
 
 Have Operations approve the separate immutable Deployment Lock for the same
 bound target and the new stored policy receipt. Manually sync the reviewed
 package under the existing Argo CD ownership boundary. Have the Control Plane
 owner update the matching private admission configuration with the new exact
-policy reference and verify a Ready rollout. Pass the second lock and
-private evidence into the same preview, submit and resume commands with an
-unused attempt path. Expect a distinct Run and original report tied to the
-second policy. A verdict change depends on the observation and the bounds.
+policy reference, verify the Ready container's startup configuration and
+provide a new serving admission observation. Pass the second lock and private
+evidence into the same preview, submit and resume commands with an unused
+attempt path. Expect a distinct Run and original report tied to the second
+policy. A verdict change depends on the observation and the bounds.
 
 Restore the first selection's file paths and attempt path in the invocation
 of `resume`. Reauthenticate if needed. The first Run's report is read afresh

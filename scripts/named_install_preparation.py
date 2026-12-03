@@ -273,7 +273,7 @@ def submit(args: argparse.Namespace, state: Journal, current: CurrentReads) -> d
     if kubectl is None:
         raise ValueError("Preparation submission requires kubectl on PATH")
     kubectl = os.path.abspath(kubectl)
-    verify_create_target(current.kube, approval.substrate)
+    verify_create_target(current.kube, approval.substrate.binding, approval.substrate.daemon_id)
     substrate.verify_live_identity(current.kube, approval.substrate.binding)
     identity = {"step": step, "attemptID": attempt_id, "jobName": name}
     state.append("attempt", identity | {"manifestSha256": digest(manifest), "inputs": inputs})

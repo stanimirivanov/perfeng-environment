@@ -2388,9 +2388,11 @@ inside the handoff. [Preparation guide](named-checkout-preview.md#verify-named-f
 | Stop | Recovery |
 | --- | --- |
 | Changed lock, checkout binding or policy bytes | Restore the reviewed selection and exact private receipts. Resolve the mismatch with Operations before submitting. |
-| Wrong cluster UID, failed Gateway TLS or pending workload activation | Check the dedicated context, bound Gateway and approved CA, and the synced Control Plane revision and registry. If a private attempt exists, resolve it before any further submission. |
+| Wrong Docker daemon, kind endpoint or cluster UID | Restore the bootstrap receipt from the original checkout binding and select its Docker daemon and dedicated Kubernetes context before submission. |
+| Stale Control Plane serving admission observation or pending workload activation | Check the synced chart, runtime package and current Ready container. Have the Control Plane owner verify the configuration used at container startup, and obtain Operations approval for the updated observation. |
+| Failed Gateway TLS | Check the bound Gateway and approved CA. If a private attempt exists, resolve it before any further submission. |
 | Lost or malformed submission acknowledgement | Preserve the attempt as uncertain. Ask the Control Plane owner to correlate the exact request, key, machine authority and original Run. Use only the copied authenticated resume command after an independent confirmation. |
-| Denied or interrupted scoped read | Keep the original attempt and evidence. Renew the approved Console session or ask the Service owner to verify the current reader grant. Repeat resume after access or connectivity is restored. |
+| Denied, timed out, truncated or oversized scoped read | Keep the original attempt and verified evidence. Check the current reader grant, connectivity or registered report size as indicated. Repeat resume after resolving the refusal. |
 | Original bytes, candidate, producer, policy or rule coverage disagree | Preserve the records from the stopped attempt. Ask the evidence owner to reconcile the discrepancy. A verdict requires a verified report. |
 
 [Named checkout commands](named-checkout-preview.md#submit-one-named-checkout-run)

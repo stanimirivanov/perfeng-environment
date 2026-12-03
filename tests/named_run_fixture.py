@@ -12,6 +12,7 @@ import threading
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 CI_ISSUER = "https://issuer.checkout-439.test:18459/realms/checkout-439"
 CI_CLAIMS = {"iss": CI_ISSUER, "sub": "approved-ci-subject", "azp": "approved-ci-client"}
@@ -22,8 +23,6 @@ TOKEN = (
 )
 SESSION = "f" * 43
 CREATED_AT = "2026-01-02T03:04:05Z"
-REPORT_ID = "00000000-0000-4000-8000-000000000001"
-CANDIDATE_ID = "00000000-0000-4000-8000-000000000002"
 PRODUCER = {
     "name": "perfeng-analysis",
     "version": "0.8.1",
@@ -40,9 +39,13 @@ def json_bytes(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True).encode() + b"\n"
 
 
+def artifact_id(run_id: str, kind: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"fixture://named-checkout/{run_id}/{kind}"))
+
+
 def evidence(run_id: str, request: dict, defect: str) -> tuple[dict, bytes]:
     claim = {
-        "id": CANDIDATE_ID,
+        "id": artifact_id(run_id, "candidate"),
         "runId": run_id,
         "kind": "normalized",
         "sha256": sha(b"candidate bytes"),
@@ -98,7 +101,7 @@ def evidence(run_id: str, request: dict, defect: str) -> tuple[dict, bytes]:
         "artifacts": [
             {
                 **claim,
-                "id": REPORT_ID,
+                "id": artifact_id(run_id, "original-report"),
                 "sizeBytes": len(report_raw),
                 "sha256": sha(report_raw),
                 "format": "analysis-result/v1",
@@ -115,6 +118,7 @@ class Journey:
         self.calls = []
         self.pending: Path | None = None
         self.runs = {}
+        self.admissions = {}
         self.mode = ""
         self.defect = ""
 
@@ -140,10 +144,13 @@ class Journey:
         if run_id not in self.runs:
             handler.send_error(404)
             return
-        request, _, defect = self.runs[run_id]
+        request, defect = self.runs[run_id]
         if self.mode == "denied-run":
             handler.send_error(404)
         elif len(parts) == 5:
+            active = self.mode == "active-once"
+            if active:
+                self.mode = ""
             self.reply(
                 handler,
                 200,
@@ -156,17 +163,22 @@ class Journey:
                             "updatedAt": CREATED_AT,
                             "finishedAt": CREATED_AT,
                             "failureCode": None,
-                            "revision": 8,
-                            "state": "COMPLETED",
-                            "transitions": {"COMPLETED": []},
+                            "revision": 7 if active else 8,
+                            "state": "REPORTING" if active else "COMPLETED",
+                            "transitions": {"COMPLETED": []} if self.mode != "new-ui" else {},
+                            "uiHint": self.mode,
                         },
                     }
                 ),
             )
         elif parts[5:] == ["artifacts"]:
             artifacts, _ = evidence(run_id, request, defect)
+            if self.mode == "incorrect-registration":
+                artifacts["artifacts"][0]["sha256"] = sha(b"uncorroborated")
+            elif self.mode == "new-ui":
+                artifacts["artifacts"].reverse()
             self.reply(handler, 200, json_bytes({"validForMs": 10000, "value": artifacts}))
-        elif parts[5:] == ["artifacts", REPORT_ID, "original-report"]:
+        elif parts[5:] == ["artifacts", artifact_id(run_id, "original-report"), "original-report"]:
             if self.mode == "denied":
                 handler.send_error(404)
                 return
@@ -174,6 +186,8 @@ class Journey:
             original_digest = base64.b64encode(hashlib.sha256(raw).digest()).decode()
             if self.mode == "changed-bytes":
                 raw = b"_" + raw[1:]
+            elif self.mode == "oversized":
+                raw += b"extra"
             self.reply(
                 handler,
                 200,
@@ -209,22 +223,18 @@ class Journey:
             handler.send_error(400)
             return
         run_id = f"perf-20260102-030405-{len(self.runs) + 1:08x}"
-        owner_receipt = {
-            "schemaVersion": 1,
-            "attemptSha256": sha(raw_attempt),
+        self.admissions[key] = {
             "requestSha256": sha(raw),
             "idempotencyKey": key,
-            "ciIssuer": "https://issuer.checkout-439.test:18459/realms/checkout-439",
-            "ciSubject": "approved-ci-subject",
-            "ciClientId": "approved-ci-client",
+            "ciIssuer": CI_CLAIMS["iss"],
+            "ciSubject": CI_CLAIMS["sub"],
+            "ciClientId": CI_CLAIMS["azp"],
             "serviceIssuer": "urn:fixture:services",
             "serviceId": "checkout-service",
             "runId": run_id,
             "createdAt": CREATED_AT,
-            "source": "fixture admission audit",
-            "owner": "control-plane-owner",
         }
-        self.runs[run_id] = (request, owner_receipt, self.defect)
+        self.runs[run_id] = (request, self.defect)
         if self.mode == "lost-ack":
             with suppress(OSError):
                 handler.connection.shutdown(socket.SHUT_RDWR)
@@ -243,6 +253,17 @@ class Journey:
             ),
             headers={"Location": f"/v1/runs/{run_id}"},
         )
+
+    def correlate_attempt(self, raw_attempt: bytes) -> dict:
+        attempt = json.loads(raw_attempt)
+        admitted = self.admissions[attempt["idempotencyKey"]]
+        assert admitted["requestSha256"] == attempt["requestSha256"]
+        return admitted | {
+            "schemaVersion": 1,
+            "attemptSha256": sha(raw_attempt),
+            "source": "fixture admission audit",
+            "owner": "control-plane-owner",
+        }
 
     @staticmethod
     def reply(handler, status, raw, *, media_type="application/json", headers=None, broken=False):
@@ -284,6 +305,10 @@ def gateway(private: Path):
     journey = Journey()
 
     class Handler(BaseHTTPRequestHandler):
+        def handle_one_request(self):
+            with suppress(BrokenPipeError, ConnectionResetError):
+                super().handle_one_request()
+
         def do_GET(self):
             journey.respond(self)
 
