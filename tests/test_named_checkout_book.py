@@ -8,11 +8,13 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
 from tests.named_checkout_book import (
     DATABASE_STEPS,
+    GUIDE,
     LOCK,
     ROOT,
     STEPS,
@@ -24,15 +26,7 @@ from tests.named_checkout_book import (
 from tests.named_checkout_kube_api import CONFIGMAPS, NAMESPACE, UID, kubeconfig, kubernetes_api
 
 KUBECTL_SHA256 = "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
-JOB_WAITS = {
-    "bucket": "200s",
-    "keycloak-database": "260s",
-    "database-roles": "260s",
-    "migration": "200s",
-    "schema-qualification": "200s",
-    "runtime-grants": "200s",
-    "execution-registry": "260s",
-}
+JOB_OBSERVATION_WINDOWS = {180: ("200s", "3m20s"), 240: ("260s", "4m20s")}
 
 
 def pinned_kubectl() -> Path:
@@ -97,6 +91,16 @@ class NamedCheckoutBookTests(unittest.TestCase):
             }
             yield private, env, requests
 
+    def test_book_shell_uses_the_fixture_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            program = Path(temporary) / "kubectl"
+            program.write_text("#!/bin/sh\necho fixture-executable\n", encoding="utf-8")
+            program.chmod(0o700)
+            with patch.dict(os.environ, {"BASH_FUNC_kubectl%%": "() { echo inherited-function; }"}):
+                result = run_bash("kubectl", ROOT, PATH=os.pathsep.join((temporary, os.defpath)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "fixture-executable\n")
+
     def test_named_guide_fences_are_valid_bash(self):
         for block in book_blocks("bash"):
             with self.subTest(first_line=block.splitlines()[0]):
@@ -125,7 +129,12 @@ class NamedCheckoutBookTests(unittest.TestCase):
             if "perfeng.io/checkout-439-db-client" in source["podSelector"]["matchLabels"]
         ]
         self.assertEqual(set(review), set(STEPS))
-        for step in (stage for stage in STEPS if stage != "configmaps"):
+        job_steps = STEPS[1:]
+        header = "| Step | Namespace and prerequisite | Deadline | Evidence and recovery |"
+        _, _, table = GUIDE.read_text(encoding="utf-8").partition(f"\n{header}\n")
+        rows = table.partition("\n\n")[0].splitlines()[1:]
+        self.assertEqual(len(rows), len(job_steps))
+        for step, row in zip(job_steps, rows, strict=True):
             with self.subTest(step=step):
                 [job] = review[step]
                 self.assertEqual(job["kind"], "Job")
@@ -134,7 +143,12 @@ class NamedCheckoutBookTests(unittest.TestCase):
                 namespace = "perf-generators" if step == "execution-registry" else "perf-platform"
                 self.assertEqual(job["metadata"]["namespace"], namespace)
                 self.assertEqual(job["spec"]["backoffLimit"], 0)
-                self.assertIn(job["spec"]["activeDeadlineSeconds"], {180, 240})
+                deadline = job["spec"]["activeDeadlineSeconds"]
+                self.assertIn(deadline, JOB_OBSERVATION_WINDOWS)
+                _, step_cell, namespace_cell, deadline_cell, _ = row.split("|", 4)
+                self.assertEqual(step_cell.strip(), f"`{step}`")
+                self.assertEqual(namespace_cell.partition(",")[0].strip(), f"`{namespace}`")
+                self.assertEqual(deadline_cell.strip(), f"{deadline} s")
                 pod = job["spec"]["template"]
                 self.assertIs(pod["spec"]["automountServiceAccountToken"], False)
                 labels = pod.get("metadata", {}).get("labels", {})
@@ -243,11 +257,13 @@ class NamedCheckoutBookTests(unittest.TestCase):
             review_dir = private / "review"
             review_dir.mkdir()
             review = make_review(review_dir)
-            for step, wait in JOB_WAITS.items():
+            for step in STEPS[1:]:
                 with self.subTest(step=step):
-                    namespace = (
-                        "perf-generators" if step == "execution-registry" else "perf-platform"
-                    )
+                    [job] = review[step]
+                    namespace = job["metadata"]["namespace"]
+                    wait, query_timeout = JOB_OBSERVATION_WINDOWS[
+                        job["spec"]["activeDeadlineSeconds"]
+                    ]
                     job_env = {
                         **env,
                         "CHECKOUT_REVIEW_DIR": str(review_dir),
@@ -263,7 +279,6 @@ class NamedCheckoutBookTests(unittest.TestCase):
                         f"{submitted.stderr}\nAPI requests: {requests[start:]}",
                     )
                     job_name, job_uid = submitted.stdout.strip().split("\t")
-                    [job] = review[step]
                     self.assertTrue(job_name.startswith(job["metadata"]["generateName"]))
                     self.assertTrue(job_uid)
 
@@ -297,11 +312,10 @@ class NamedCheckoutBookTests(unittest.TestCase):
                     self.assertEqual(created.path, f"/apis/batch/v1/namespaces/{namespace}/jobs")
                     self.assertEqual(created.body, job)
                     self.assertEqual(created.query.get("timeout"), ["10s"])
-                    wait_duration = {"200s": "3m20s", "260s": "4m20s"}[wait]
                     self.assertTrue(
                         any(
                             request.path == f"{created.path}/{job_name}"
-                            and request.query.get("timeout") == [wait_duration]
+                            and request.query.get("timeout") == [query_timeout]
                             for request in job_requests
                         ),
                         job_requests,
@@ -332,29 +346,18 @@ class NamedCheckoutBookTests(unittest.TestCase):
                         ),
                     )
 
-    def test_book_creation_checkpoint_stops_on_an_uncertain_job_create(self):
+    def test_book_create_reports_no_confirmation_when_the_result_is_uncertain(self):
         [create] = [block for block in book_blocks("bash") if "$PREPARATION_STEP.yaml" in block]
-        [observe] = [
-            block for block in book_blocks("bash") if "wait --for=condition=complete" in block
-        ]
         with self.kubectl_fixture(uncertain_create=True) as (private, env, requests):
             review_dir = private / "review"
             review_dir.mkdir()
             make_review(review_dir)
-            # Model the operator checkpoint with a shell guard before any subsequent action.
-            sequence = (
-                f"if ! confirmation=$(\n{create}); then exit 1; fi\n"
-                "IFS=$'\\t' read -r PREPARATION_JOB PREPARATION_JOB_UID <<< \"$confirmation\"\n"
-                '[[ -n "$PREPARATION_JOB" && -n "$PREPARATION_JOB_UID" ]]\n'
-                f"{observe}\nPREPARATION_STEP=migration\n{create}"
-            )
             result = run_bash(
-                sequence,
+                create,
                 ROOT,
                 CHECKOUT_REVIEW_DIR=str(review_dir),
                 PREPARATION_STEP="database-roles",
                 PREPARATION_NAMESPACE="perf-platform",
-                PREPARATION_WAIT="260s",
                 **env,
             )
             self.assertNotEqual(result.returncode, 0)

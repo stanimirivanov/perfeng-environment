@@ -356,9 +356,10 @@ kubectl --kubeconfig "$CHECKOUT_KUBECONFIG" --context "$CHECKOUT_CONTEXT" \
   -o jsonpath='{.metadata.name}{"\t"}{.metadata.uid}{"\n"}'
 ```
 
-Continue only after a successful creation with a confirmed Job name and UID.
-Set `PREPARATION_JOB` to that name and `PREPARATION_WAIT` to `200s` for a 180 s
-deadline or `260s` for a 240 s deadline.
+Before running the observation block, verify that creation succeeded and
+returned both the Job name and UID. If either check fails, stop and follow the
+recovery instructions below. Set `PREPARATION_JOB` to the confirmed name and
+`PREPARATION_WAIT` to `200s` for a 180 s deadline or `260s` for a 240 s deadline.
 
 ```bash
 (
@@ -396,12 +397,14 @@ Verify all 498 bytes and SHA-256
 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`
 before syncing Control Plane.
 
-`make verify` checks all Bash fences and executes the preparation renderer
-against the exact Deployment Lock. When the pinned kubectl and GNU `timeout`
+`make verify` checks all Bash fences, runs the preparation renderer against the
+exact Deployment Lock, and checks the published Job order, namespaces and
+deadlines against the rendered Jobs. When the pinned kubectl and GNU `timeout`
 are available, it exercises target refusals, ConfigMap creation, and all seven
 Job submissions, completion checks, Pod owner references and logs against a
-synthetic loopback API. The fixture also exercises an uncertain creation and a
-missing Job. CI requires the loopback checks.
+synthetic loopback API. It verifies that an uncertain creation sends one Job
+creation request and returns an error with no Job name or UID. It also checks
+that observation stops if the Job is missing. CI requires the loopback checks.
 
 `make named-checkout-database-check` runs the rendered database Jobs and their
 TLS refusals with synthetic credentials and certificate trust on an internal

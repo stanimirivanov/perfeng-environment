@@ -39,7 +39,6 @@ def git(checkout: Path, *args: str) -> str:
 
 def run_bash(source: str, checkout: Path, **variables: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    env.pop("BASH_ENV", None)
     for key in (
         "CHECKOUT_KUBECONFIG",
         "CHECKOUT_CONTEXT",
@@ -48,6 +47,9 @@ def run_bash(source: str, checkout: Path, **variables: str) -> subprocess.Comple
     ):
         env.pop(key, None)
     env.update({"UV_PROJECT_ENVIRONMENT": sys.prefix, "KUBECONFIG": os.devnull, **variables})
+    env.pop("BASH_ENV", None)
+    # Bash imports exported functions even without profiles, ahead of executables on PATH.
+    env = {key: value for key, value in env.items() if not key.startswith("BASH_FUNC_")}
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-e"],
         input=source,

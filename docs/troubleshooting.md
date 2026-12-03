@@ -2286,8 +2286,8 @@ record alone cannot establish that Argo CD accepted the operation.
   kubectl v1.35.0 Linux AMD64 binary from workspace CI. A local skip identifies
   the missing or incompatible tool. CI requires these tests and fails if a
   prerequisite is unavailable.
-- If a named Job creation returns an error or the Job name and UID are
-  uncertain, stop before running the observation block or submitting another
+- If a named Job creation returns an error or fails to confirm both the Job
+  name and UID, stop before running the observation block or submitting another
   Job. The observation block stops if the wait or a later read fails. Keep the
   existing Job and record the confirmed observations for recovery review.
   [Named Job recovery](named-checkout-preview.md#run-the-named-native-preparation-jobs)
