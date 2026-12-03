@@ -499,6 +499,7 @@ def launch(
         target.stage(handoff, record)
         try:
             response = argo.submit(run_id)
+            target.check_application(response)
             operation = (
                 response.get("operation") or operation_state(response).get("operation") or {}
             )

@@ -10,6 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "perfeng-cloudnativepg-checkout"
+ARGO_API_VERSION = "argoproj.io/v1alpha1"
 ARGO_NS = "argocd"
 PLATFORM_NS = "perf-platform"
 APPROVAL = "perfeng-checkout-approval"
@@ -258,7 +259,7 @@ def render(revision: str) -> list[dict[str, Any]]:
             "data": {"run-id": "aWRsZQ=="},
         },
         {
-            "apiVersion": "argoproj.io/v1alpha1",
+            "apiVersion": ARGO_API_VERSION,
             "kind": "AppProject",
             "metadata": metadata,
             "spec": {
@@ -286,7 +287,7 @@ def render(revision: str) -> list[dict[str, Any]]:
         },
         *admission_policies(app_spec),
         {
-            "apiVersion": "argoproj.io/v1alpha1",
+            "apiVersion": ARGO_API_VERSION,
             "kind": "Application",
             "metadata": metadata,
             "spec": app_spec,

@@ -28,6 +28,7 @@ from scripts.cloudnativepg_checkout import HOST, TRUST
 from scripts.cloudnativepg_sync_manifests import (
     APP,
     APPROVAL,
+    ARGO_API_VERSION,
     ARGO_NS,
     PLATFORM_NS,
     REVISION,
@@ -245,7 +246,9 @@ def run(
 
 
 def resource(value: dict[str, Any], kind: str, name: str, namespace: str = "") -> dict[str, Any]:
-    metadata = value.get("metadata", {})
+    metadata = value.get("metadata")
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Unexpected live resource metadata for {kind} {name}")
     require(
         value.get("kind") == kind
         and metadata.get("name") == name
@@ -297,11 +300,13 @@ class Target:
 
     def check_application(self, app: dict[str, Any]) -> None:
         metadata = resource(app, "Application", APP, ARGO_NS)
+        labels = metadata.get("labels")
         require(
-            metadata["uid"] == self.binding["applicationUid"]
+            app.get("apiVersion") == ARGO_API_VERSION
+            and metadata["uid"] == self.binding["applicationUid"]
             and not metadata.get("ownerReferences")
-            and metadata.get("labels", {}).get("app.kubernetes.io/managed-by")
-            == "perfeng-environment"
+            and isinstance(labels, dict)
+            and labels.get("app.kubernetes.io/managed-by") == "perfeng-environment"
             and app.get("spec") == application_spec(self.binding["revision"]),
             "Live Application differs from the approved identity or ordered sources",
         )
@@ -743,7 +748,8 @@ class Argo:
             require(len(raw) <= 1024 * 1024, "Argo CD response exceeded the size limit")
             payload = json_data(raw)
             require(isinstance(payload, dict), "Argo CD returned an unexpected response")
-            return payload
+            # The Argo CD protobuf API omits empty Kubernetes TypeMeta fields.
+            return {"apiVersion": ARGO_API_VERSION, "kind": "Application"} | payload
         except (ValueError, OSError, http.client.HTTPException):
             raise ValueError("Scoped Argo CD request failed; response details withheld") from None
         finally:
