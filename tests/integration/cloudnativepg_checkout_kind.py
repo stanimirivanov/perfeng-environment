@@ -5,6 +5,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,25 @@ class Observation:
         )
         return deployment
 
+    def observe_repeat_availability(self) -> None:
+        deadline = time.monotonic() + 420
+        while time.monotonic() < deadline:
+            for name in (KEYCLOAK, "control-plane"):
+                self.workload(name)
+            self.application = self.get("application.argoproj.io", APP, namespace=ARGO_NS)
+            require(
+                self.application["metadata"]["uid"] == self.approval["applicationUid"],
+                "The candidate Application changed while observing repeat",
+            )
+            operation = self.application.get("status", {}).get("operationState", {})
+            if not self.application.get("operation") and operation.get("operation", {}).get(
+                "info"
+            ) == [{"name": RUN_INFO, "value": self.run_id}]:
+                self.verify_operation("Succeeded")
+                return
+            time.sleep(1)
+        raise ValueError("The approved repeat did not reach a terminal state in time")
+
     def verify_operation(self, phase: str) -> None:
         status = self.application["status"]["operationState"]
         require(not self.application.get("operation"), "The Application operation has not cleared")
@@ -174,6 +194,49 @@ class Observation:
             "Database, Keycloak, issuer and Control Plane readiness were observed out of order",
         )
 
+    def verify_database_refusal(self, hook: str) -> dict[str, Any]:
+        self.verify_operation("Failed")
+        for name in HOOKS[: HOOKS.index(hook) + 1]:
+            job = self.get("job", name)
+            condition = "Failed" if name == hook else "Complete"
+            require(
+                any(
+                    item.get("type") == condition and item.get("status") == "True"
+                    for item in job.get("status", {}).get("conditions", [])
+                ),
+                f"The expected {condition} Job result was not observed for {name}",
+            )
+            logs = self.kube("-n", PLATFORM_NS, "logs", f"job/{name}", "-c", "verify")
+            require(
+                f"Checkout run {self.run_id}." in logs.splitlines(),
+                f"{name} ran another approval",
+            )
+        for kind, name in [
+            *(("job", name) for name in HOOKS[HOOKS.index(hook) + 1 :]),
+            ("deployment", KEYCLOAK),
+            ("deployment", "control-plane"),
+        ]:
+            require(
+                not self.kube(
+                    "-n", PLATFORM_NS, "get", kind, name, "--ignore-not-found", "-o", "name"
+                ),
+                f"A later checkout resource started after the database refusal: {name}",
+            )
+        cluster = self.get("cluster.postgresql.cnpg.io", CLUSTER)
+        claim = self.get("pvc", cluster["status"]["currentPrimary"])
+        volume = self.get("pv", claim["spec"]["volumeName"])
+        require(
+            volume["spec"]["claimRef"]["uid"] == claim["metadata"]["uid"]
+            and volume["spec"]["persistentVolumeReclaimPolicy"] == "Retain",
+            "The database refusal did not retain the expected PVC/PV binding",
+        )
+        return {
+            "failedHook": hook,
+            "clusterUid": cluster["metadata"]["uid"],
+            "pvcUid": claim["metadata"]["uid"],
+            "pvUid": volume["metadata"]["uid"],
+        }
+
     def snapshot(self) -> dict[str, Any]:
         cluster = self.get("cluster.postgresql.cnpg.io", CLUSTER)
         primary = cluster["status"]["currentPrimary"]
@@ -238,9 +301,27 @@ def main() -> int:
     parser.add_argument("--kubeconfig", required=True, type=Path)
     parser.add_argument("--approval", required=True, type=Path)
     parser.add_argument("--compare-to", type=Path, help="Compare with the first-run snapshot")
+    parser.add_argument(
+        "--watch-repeat", action="store_true", help="Sample both workloads during repeat"
+    )
+    parser.add_argument("--failed-database-hook", choices=HOOKS[:-1])
     args = parser.parse_args()
     try:
         observation = Observation(args.kubeconfig, args.approval)
+        if args.failed_database_hook:
+            require(
+                observation.approval["mode"] == "first-install",
+                "Refusal probe requires first install",
+            )
+            print(
+                json.dumps(
+                    observation.verify_database_refusal(args.failed_database_hook), sort_keys=True
+                )
+            )
+            return 0
+        if args.watch_repeat:
+            require(observation.approval["mode"] == "repeat", "Availability probe requires repeat")
+            observation.observe_repeat_availability()
         observation.verify_sequence()
         snapshot = observation.snapshot()
         if args.compare_to:

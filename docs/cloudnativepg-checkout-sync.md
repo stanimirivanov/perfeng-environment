@@ -133,7 +133,8 @@ On the disposable qualification target, compare the successful first and
 repeat runs after reconciliation. The observer checks actual Job completion
 order, both Deployment identities, the retained PVC and PV, and a digest of
 database catalog and migration ledger observations. Keep both outputs
-privately with the approved run receipts.
+privately with the approved run receipts. Start the repeat observer before
+launching the approved repeat so it can sample both workloads during the run.
 
 ```bash
 uv run --locked --offline python -m tests.integration.cloudnativepg_checkout_kind \
@@ -141,8 +142,14 @@ uv run --locked --offline python -m tests.integration.cloudnativepg_checkout_kin
   > "$CHECKOUT_STATE_DIR/first-snapshot.json"
 uv run --locked --offline python -m tests.integration.cloudnativepg_checkout_kind \
   --execute --approval "$REPEAT_APPROVAL" --kubeconfig "$CHECKOUT_KUBECONFIG" \
-  --compare-to "$CHECKOUT_STATE_DIR/first-snapshot.json"
+  --watch-repeat --compare-to "$CHECKOUT_STATE_DIR/first-snapshot.json"
 ```
+
+For a seeded first-install database refusal on a separately approved disposable
+target, pass `--failed-database-hook` with the refused Job's name to the same
+observer. It checks the earlier Jobs, the failed Job, the absence of later
+waves and the retained PVC/PV binding. Compare the database owner's before
+and after observations for the stage under test.
 
 For refusal or a lost response, retain all Jobs and database state. Follow
 [CloudNativePG checkout sync recovery](troubleshooting.md#cloudnativepg-checkout-sync-recovery).
