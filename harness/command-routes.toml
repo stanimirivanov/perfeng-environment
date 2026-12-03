@@ -155,7 +155,7 @@ definition = "sha256:58695d9b768fcd1f6aeb8fe0e2fae29fd971a1f033c64b97bfcf5b507cb
 id = "make:Makefile#render-check"
 owner = "Environment GitOps"
 purpose = "Validate Helm charts offline."
-definition = "sha256:c883b68e31df3fbeb49829b8a0afa076785fe23d9ef0a0f3f79085fa8a869d7f"
+definition = "sha256:410f87dbf2e7d3ca1562a069d230147667ffc068892b7e2f00153f0dc8d594bd"
 
 [[routes]]
 id = "make:Makefile#supply-chain"
@@ -248,6 +248,30 @@ purpose = "Provision and verify the named Keycloak database and scoped login thr
 definition = "sha256:6f2a4685329ecfbd3fd6e78fe70cbb9fdcf56865d3eeebc9953ea9df559f670b"
 
 [[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/approval.sh"
+owner = "Environment GitOps"
+purpose = "Read the private checkout hook approval and verify the reviewed PostgreSQL trust digest."
+definition = "sha256:7c0b18014581cf9fc796714c01ac8cacac7bc26644ea5f4328c39dc5119e102d"
+
+[[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/hook.sh"
+owner = "Environment GitOps"
+purpose = "Run the scoped SQL probe and prepared database stages in reviewed order."
+definition = "sha256:5de645b353ce6a7caa3c865e4b50600b7af1d2bd9c0478142bd81f4eacbde90c"
+
+[[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/issuer.py"
+owner = "Environment GitOps"
+purpose = "Verify live Keycloak discovery over the approved HTTPS trust before Control Plane."
+definition = "sha256:dcdea62d8a278ea7fccd2d608eda00f8a9441a143576254f214aab6ba3a6a02c"
+
+[[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/migrate-hook.sh"
+owner = "Environment GitOps"
+purpose = "Gate the pinned distroless migration on an approved first install."
+definition = "sha256:22473077ab427a2c029d7ded6364f3d4a49f121c011c0d67022ac3d9461ea7fd"
+
+[[routes]]
 id = "script:gitops/environments/cloudnativepg-checkout/preparation/prepare.sh"
 owner = "Control-plane operations"
 purpose = "Run guarded CloudNativePG checkout preparation and read-only repeat stages over verified TLS."
@@ -324,6 +348,12 @@ id = "script:scripts/check_sample_api.py"
 owner = "Environment engineering"
 purpose = "Opt-in functional check against sibling k6 sources; loopback only, not a benchmark."
 definition = "sha256:34e4f580e976eeefe05581f45497f05d9a38ade8db7cc744eb4bed7ca805d9aa"
+
+[[routes]]
+id = "script:scripts/cloudnativepg_sync.py"
+owner = "Environment GitOps"
+purpose = "Render the checkout and submit or reconcile one exact Foundation-approved full sync."
+definition = "sha256:7e76d3045364736c48cdd0ee947f11b73b676fadef5f09760c97c06bdbecf07f"
 
 [[routes]]
 id = "script:scripts/cluster.py"
@@ -644,10 +674,22 @@ purpose = "Emit a bounded advisory receipt without uploading private fixture fil
 definition = "sha256:f01c80bb5f05c4a1988a1ec45fd8488e7ffb6168bac0b009e301501eb18ee714"
 
 [[routes]]
+id = "script:tests/integration/cloudnativepg_checkout_admission.py"
+owner = "Environment GitOps"
+purpose = "Check real Argo CD and native Kubernetes admission refusals for the disposable checkout."
+definition = "sha256:a5d1b6ffe5f5d612980f658aedeedea08ee6a0fc6d97d036ed80aeda1ee26648"
+
+[[routes]]
 id = "script:tests/integration/cloudnativepg_checkout_database.py"
 owner = "Environment GitOps"
 purpose = "Resolve pinned candidate images and qualify restricted provisioning on isolated PostgreSQL with synthetic inputs."
 definition = "sha256:c522f68dc02f1c985fd22ba4ac0f1062a58f9b9e414862497e59c0aa41a06b7e"
+
+[[routes]]
+id = "script:tests/integration/cloudnativepg_checkout_kind.py"
+owner = "Environment GitOps"
+purpose = "Observe live checkout wave order and compare retained database, storage and workload identities."
+definition = "sha256:f4f59776b06bb94b0f3e7446ab213ac21e50c67519618e787ba9801425d341c3"
 
 [[routes]]
 id = "script:tests/integration/named_checkout_database.py"
@@ -998,10 +1040,22 @@ purpose = "Check the current local platform and GitOps health."
 definition = "sha256:4fcd82acd13991e169dbe1771e775fc3fcd8f0f39fd46557869926ad991ebeb0"
 
 [[routes]]
+id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/id:fixture"
+owner = "Environment project verification"
+purpose = "Exercise the disposable Argus reference, reviewed run, and recovery."
+definition = "sha256:7061c17af0eb2d64171b524bac0d59244fffd2894347d2c8fab821192dd13fdc"
+
+[[routes]]
 id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/step-1"
 owner = "CI checkout and trust"
 purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
 definition = "sha256:4624cf53d101d030edf0bc1d64a3f8acc82f3e00655fe3faf1a37c8187779aa9"
+
+[[routes]]
+id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/step-10"
+owner = "CI artifacts"
+purpose = "Retain the argus-shadow-${{ github.run_id }}-${{ github.run_attempt }} artifact from argus-shadow."
+definition = "sha256:84c37f1ab493f309c8fb65cf843ef8d1386ae3a84abf3df5f6728a48c8c40bec"
 
 [[routes]]
 id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/step-2"
@@ -1040,22 +1094,34 @@ purpose = "Sync the locked Python environment for the shadow fixture."
 definition = "sha256:582c0248cdc4d3d9e7ce5d8d907f05dfc052099437720ae61a678d6812d65881"
 
 [[routes]]
-id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/id:fixture"
-owner = "Environment project verification"
-purpose = "Exercise the disposable Argus reference, reviewed run, and recovery."
-definition = "sha256:7061c17af0eb2d64171b524bac0d59244fffd2894347d2c8fab821192dd13fdc"
-
-[[routes]]
 id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/step-9"
 owner = "Environment project verification"
 purpose = "Write the advisory result and sanitized shadow observation receipt."
 definition = "sha256:70cc33a68f71471fe89a096018850af691ccf1601a34bf2e989874db837e212f"
 
 [[routes]]
-id = "workflow:.github/workflows/argus-shadow.yml#argus-shadow/step-10"
+id = "workflow:.github/workflows/contracts-tool-release.yml#attest/id:provenance"
+owner = "Environment release"
+purpose = "Issue provenance for the contract materializer bundle."
+definition = "sha256:0560835bbb2c7842b919465f1614aac971f378b6bc62edc9cb03f2e10c6677b7"
+
+[[routes]]
+id = "workflow:.github/workflows/contracts-tool-release.yml#attest/step-1"
 owner = "CI artifacts"
-purpose = "Retain the argus-shadow-${{ github.run_id }}-${{ github.run_attempt }} artifact from argus-shadow."
-definition = "sha256:84c37f1ab493f309c8fb65cf843ef8d1386ae3a84abf3df5f6728a48c8c40bec"
+purpose = "Retrieve the materializer-inputs artifact for attest."
+definition = "sha256:4bd00d3363bdf7bfecbe180fb78e22cf3d598963ce57eaaa9a75cc067de27bb8"
+
+[[routes]]
+id = "workflow:.github/workflows/contracts-tool-release.yml#attest/step-3"
+owner = "Environment release"
+purpose = "Record the offline attestation and materializer artifact digests."
+definition = "sha256:a96a457c2f3fb5e47a791134251d1b2dc601588a9284690c80612ff0f9922384"
+
+[[routes]]
+id = "workflow:.github/workflows/contracts-tool-release.yml#attest/step-4"
+owner = "CI artifacts"
+purpose = "Retain the materializer-provenance artifact from attest."
+definition = "sha256:56430594e7f0f99ad69cd536a274b8695ca1a7c357f9aaeaedb0293ab4b18c10"
 
 [[routes]]
 id = "workflow:.github/workflows/contracts-tool-release.yml#prepare/step-1"
@@ -1080,30 +1146,6 @@ id = "workflow:.github/workflows/contracts-tool-release.yml#prepare/step-4"
 owner = "CI artifacts"
 purpose = "Retain the materializer-inputs artifact from prepare."
 definition = "sha256:ad8dead688db070129a972b27fd58e213a3f97313cb41263b2c8bd19e3812058"
-
-[[routes]]
-id = "workflow:.github/workflows/contracts-tool-release.yml#attest/step-1"
-owner = "CI artifacts"
-purpose = "Retrieve the materializer-inputs artifact for attest."
-definition = "sha256:4bd00d3363bdf7bfecbe180fb78e22cf3d598963ce57eaaa9a75cc067de27bb8"
-
-[[routes]]
-id = "workflow:.github/workflows/contracts-tool-release.yml#attest/id:provenance"
-owner = "Environment release"
-purpose = "Issue provenance for the contract materializer bundle."
-definition = "sha256:0560835bbb2c7842b919465f1614aac971f378b6bc62edc9cb03f2e10c6677b7"
-
-[[routes]]
-id = "workflow:.github/workflows/contracts-tool-release.yml#attest/step-3"
-owner = "Environment release"
-purpose = "Record the offline attestation and materializer artifact digests."
-definition = "sha256:a96a457c2f3fb5e47a791134251d1b2dc601588a9284690c80612ff0f9922384"
-
-[[routes]]
-id = "workflow:.github/workflows/contracts-tool-release.yml#attest/step-4"
-owner = "CI artifacts"
-purpose = "Retain the materializer-provenance artifact from attest."
-definition = "sha256:56430594e7f0f99ad69cd536a274b8695ca1a7c357f9aaeaedb0293ab4b18c10"
 
 [[routes]]
 id = "workflow:.github/workflows/contracts-tool-release.yml#publish/step-1"
@@ -1154,6 +1196,12 @@ purpose = "Check out the workflow-selected environment revision with the reviewe
 definition = "sha256:7fe150b5feda3f014bf7c507c8a256d55202a7ccbbd043ff6340d6971646b7c4"
 
 [[routes]]
+id = "workflow:.github/workflows/native-gateway.yml#linux-serving/step-10"
+owner = "CI artifacts"
+purpose = "Retain the verified-linux-gateway artifact from linux-serving."
+definition = "sha256:8aaba085a43056aae0b5e357aaf9785c3b6127fc01cca7e7d38df52d8b6b6da0"
+
+[[routes]]
 id = "workflow:.github/workflows/native-gateway.yml#linux-serving/step-2"
 owner = "CI checkout and trust"
 purpose = "Check out the reviewed perfeng-control-plane source."
@@ -1200,12 +1248,6 @@ id = "workflow:.github/workflows/native-gateway.yml#linux-serving/step-9"
 owner = "Environment project verification"
 purpose = "Exercise actual isolated Linux TLS startup and shutdown."
 definition = "sha256:7ae594374e0dc9d6958d5aeefcb2d0ca334583b3b9b137fe87ee9f51da186038"
-
-[[routes]]
-id = "workflow:.github/workflows/native-gateway.yml#linux-serving/step-10"
-owner = "CI artifacts"
-purpose = "Retain the verified-linux-gateway artifact from linux-serving."
-definition = "sha256:8aaba085a43056aae0b5e357aaf9785c3b6127fc01cca7e7d38df52d8b6b6da0"
 
 [[routes]]
 id = "workflow:.github/workflows/native-gateway.yml#publish/step-1"
@@ -1304,6 +1346,12 @@ purpose = "Check out the workflow-selected environment revision with the reviewe
 definition = "sha256:c666e47c7388d55d8af2829179756cce7eebcab4a3811b7674bb2dc4dba3f57c"
 
 [[routes]]
+id = "workflow:.github/workflows/release-preflight-main.yml#preflight-parent/step-10"
+owner = "CI artifacts"
+purpose = "Retain the release-preflight-main-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.adoption-scenario }} artifact from preflight-parent."
+definition = "sha256:7d8c382d8d15a07ce151307733b7063f15d7df1bf484dae5500f249ff71d90c1"
+
+[[routes]]
 id = "workflow:.github/workflows/release-preflight-main.yml#preflight-parent/step-2"
 owner = "CI checkout and trust"
 purpose = "Check out the reviewed perfeng-k8s source."
@@ -1352,12 +1400,6 @@ purpose = "Remove the staged private Argo CD repository credential."
 definition = "sha256:834a3336dd7a8a8cb0b1f5aec11fda188829d020eeedbbcc08b7a8416e372db6"
 
 [[routes]]
-id = "workflow:.github/workflows/release-preflight-main.yml#preflight-parent/step-10"
-owner = "CI artifacts"
-purpose = "Retain the release-preflight-main-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.adoption-scenario }} artifact from preflight-parent."
-definition = "sha256:7d8c382d8d15a07ce151307733b7063f15d7df1bf484dae5500f249ff71d90c1"
-
-[[routes]]
 id = "workflow:.github/workflows/release-workflows-kind.yml#maintenance-verifier/step-1"
 owner = "CI checkout and trust"
 purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
@@ -1394,58 +1436,106 @@ purpose = "Retain the release-workflows-kind-${{ github.run_id }}-${{ github.run
 definition = "sha256:9da3af34de6b9af3f8b54186c6f7c935dc4142d83140cb3872cf78956bdcb3b6"
 
 [[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:named-preparation-database"
+owner = "Environment GitOps"
+purpose = "Run the disposable PostgreSQL fixture and record revision and image evidence."
+definition = "sha256:3e3094f971970ebd9c13ead97a0d83bd48c3b75a54d50a44a7160fb51617cf01"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:named-preparation-images"
+owner = "Environment GitOps"
+purpose = "Read immutable image references from the real named preparation renderer and reviewed inputs."
+definition = "sha256:0bd2ff6acdd00f766384d17871e6a278e88bda57fa6bfc11dcb556f9710744d8"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:stage-preparation-images"
+owner = "CI checkout and trust"
+purpose = "Stage the exact Linux AMD64 images using an ephemeral registry login."
+definition = "sha256:fda28557697c1c08c5f99929e28f07e5121eebac4c6636adb072a0585d84aa90"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-1"
+owner = "CI checkout and trust"
+purpose = "Check out the tested Environment commit and reviewed source history."
+definition = "sha256:83558a5526f196eaaf7ccbd58d899837d9715a77c25bae769b21becb2afb6771"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-2"
+owner = "CI runner setup"
+purpose = "Provision the workflow-selected Python toolchain."
+definition = "sha256:7fd03b7866477cedc572ce968c7cc1f93b9776e37d745c81ee1c7ac5a57bf831"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-3"
+owner = "CI runner setup"
+purpose = "Provision uv using the reviewed Action reference and tool settings."
+definition = "sha256:3f778e3bb7da0025d860f55dead63d7e9b3c3e234aad50163db4a466fb9a4f92"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#native-target-image/step-1"
+owner = "CI checkout and trust"
+purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
+definition = "sha256:f071b8676cf384551bd2a0743a3e8dfe0e3331e60ff270952f3ac401a4919462"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#native-target-image/step-2"
+owner = "CI runner setup"
+purpose = "Provision the workflow-selected Python toolchain."
+definition = "sha256:d8556a154ba577b4fb7426d6aff98a80f298c13dada4bcd4b3402a1110120f7d"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#native-target-image/step-3"
+owner = "CI runner setup"
+purpose = "Provision uv using the reviewed Action reference and tool settings."
+definition = "sha256:e880a52c7ff2f9dbe7d6e592834249fca8ab4c9d93a11ae4b4383a79f0f65095"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#native-target-image/step-4"
+owner = "CI runner setup"
+purpose = "Sync the locked Python environment for the native target build."
+definition = "sha256:3bfcd38027b8b597dd9f8e35277b36a804e993ebb2d9edff0cdd03b02d92222e"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#native-target-image/step-5"
+owner = "Environment project verification"
+purpose = "Build and verify the native browser candidate in CI."
+definition = "sha256:ba8eac7c19915aab2928c5eb58405e5151cbde1b902fe07da3781c7f475e6ac8"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#supply-chain/step-1"
+owner = "CI checkout and trust"
+purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
+definition = "sha256:75551f1ab2e79a1c4873da2e178474d44604e8fa60f4e88feeaae52d7a4cf9e9"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#supply-chain/step-2"
+owner = "CI runner setup"
+purpose = "Provision the workflow-selected Python toolchain."
+definition = "sha256:498efcd3256574fb93c7f79e13e4248ab3726b2890b70a2a5294ffcd14e6af25"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#supply-chain/step-3"
+owner = "CI runner setup"
+purpose = "Provision uv using the reviewed Action reference and tool settings."
+definition = "sha256:7afa6709ca15976ca94d7d478f93c52ad091aa84aba7c056c5a2e96f29819e5f"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#supply-chain/step-4"
+owner = "Environment project verification"
+purpose = "Audit the locked Python dependencies."
+definition = "sha256:cddc4c868da0f2901e5827761328dc691c8c95f655849be05fb6d52107b1bbe4"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#validate/id:command-routes"
+owner = "Environment project verification"
+purpose = "Check reviewed command routes in the Ubuntu validation checkout."
+definition = "sha256:70282fa9e14db2a389b5e996a84e82b5ca93d9f7fdfcd2e3078c08d8829be508"
+
+[[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-1"
 owner = "CI checkout and trust"
 purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
 definition = "sha256:da1faf96c3eaf5ee388ad0d0199fc0fbdcf425a1f0ddac989c969eaf7ed0f3f2"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-2"
-owner = "CI checkout and trust"
-purpose = "Check out the reviewed k8s-infrastructure source."
-definition = "sha256:75bb4fbb804c9cfa8773df8b473261047eb92f27d9c97d142a51938cc47a3e49"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-3"
-owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-contracts source."
-definition = "sha256:5846a60ca1daac744e3cfe2f69b8569585b9ad9b262b76c47f210322622eed2e"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-4"
-owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-k8s source."
-definition = "sha256:4d36ef2cf012ab22790a266da3fb0290060c0b62dce01a0899e9f956a20c49f3"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-5"
-owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-k8s source."
-definition = "sha256:aa97496a1bcefe0a4a8e16998db353522bcfa269a9fac47aebeec35cf5bbc7d9"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-6"
-owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-control-plane source."
-definition = "sha256:077b568b5be2660635502b7ccf20b1357a8125ded5a856f918b94b394f959cf6"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-7"
-owner = "CI runner setup"
-purpose = "Provision the workflow-selected Python toolchain."
-definition = "sha256:39a4abc10a31b1f1b5911219bfb5ba04b4f7ef206c7286aa020223937fb5aa01"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-8"
-owner = "CI runner setup"
-purpose = "Provision uv using the reviewed Action reference and tool settings."
-definition = "sha256:b22af69c66adbdba1d9870d6e95745d4fba62467e761590110c68ee415250e37"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/step-9"
-owner = "CI runner setup"
-purpose = "Sync the locked Python environment for workspace validation."
-definition = "sha256:16b9fd3f658d4ddbc8ac398a828723cd24561ca06ebec4b4611a81cdf54d2588"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-10"
@@ -1508,103 +1598,55 @@ purpose = "Lint the maintenance interruption copies offline."
 definition = "sha256:afe2366355c8358a3eaf7646c6e0c03e9eef6a0f54d5cf5a1592dd1e18e15c0a"
 
 [[routes]]
+id = "workflow:.github/workflows/validate.yml#validate/step-2"
+owner = "CI checkout and trust"
+purpose = "Check out the reviewed k8s-infrastructure source."
+definition = "sha256:75bb4fbb804c9cfa8773df8b473261047eb92f27d9c97d142a51938cc47a3e49"
+
+[[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-20"
 owner = "Environment project verification"
 purpose = "Validate the exact adjacent release selections."
 definition = "sha256:00aec6f8763eb55ff0687b3158512d5c9d8c2b68e6ceacda1b01e5cc5bdde641"
 
 [[routes]]
-id = "workflow:.github/workflows/validate.yml#validate/id:command-routes"
-owner = "Environment project verification"
-purpose = "Check reviewed command routes in the Ubuntu validation checkout."
-definition = "sha256:70282fa9e14db2a389b5e996a84e82b5ca93d9f7fdfcd2e3078c08d8829be508"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#supply-chain/step-1"
+id = "workflow:.github/workflows/validate.yml#validate/step-3"
 owner = "CI checkout and trust"
-purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
-definition = "sha256:75551f1ab2e79a1c4873da2e178474d44604e8fa60f4e88feeaae52d7a4cf9e9"
+purpose = "Check out the reviewed perfeng-contracts source."
+definition = "sha256:5846a60ca1daac744e3cfe2f69b8569585b9ad9b262b76c47f210322622eed2e"
 
 [[routes]]
-id = "workflow:.github/workflows/validate.yml#supply-chain/step-2"
+id = "workflow:.github/workflows/validate.yml#validate/step-4"
+owner = "CI checkout and trust"
+purpose = "Check out the reviewed perfeng-k8s source."
+definition = "sha256:4d36ef2cf012ab22790a266da3fb0290060c0b62dce01a0899e9f956a20c49f3"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#validate/step-5"
+owner = "CI checkout and trust"
+purpose = "Check out the reviewed perfeng-k8s source."
+definition = "sha256:aa97496a1bcefe0a4a8e16998db353522bcfa269a9fac47aebeec35cf5bbc7d9"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#validate/step-6"
+owner = "CI checkout and trust"
+purpose = "Check out the reviewed perfeng-control-plane source."
+definition = "sha256:077b568b5be2660635502b7ccf20b1357a8125ded5a856f918b94b394f959cf6"
+
+[[routes]]
+id = "workflow:.github/workflows/validate.yml#validate/step-7"
 owner = "CI runner setup"
 purpose = "Provision the workflow-selected Python toolchain."
-definition = "sha256:498efcd3256574fb93c7f79e13e4248ab3726b2890b70a2a5294ffcd14e6af25"
+definition = "sha256:39a4abc10a31b1f1b5911219bfb5ba04b4f7ef206c7286aa020223937fb5aa01"
 
 [[routes]]
-id = "workflow:.github/workflows/validate.yml#supply-chain/step-3"
+id = "workflow:.github/workflows/validate.yml#validate/step-8"
 owner = "CI runner setup"
 purpose = "Provision uv using the reviewed Action reference and tool settings."
-definition = "sha256:7afa6709ca15976ca94d7d478f93c52ad091aa84aba7c056c5a2e96f29819e5f"
+definition = "sha256:b22af69c66adbdba1d9870d6e95745d4fba62467e761590110c68ee415250e37"
 
 [[routes]]
-id = "workflow:.github/workflows/validate.yml#supply-chain/step-4"
-owner = "Environment project verification"
-purpose = "Audit the locked Python dependencies."
-definition = "sha256:cddc4c868da0f2901e5827761328dc691c8c95f655849be05fb6d52107b1bbe4"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#native-target-image/step-1"
-owner = "CI checkout and trust"
-purpose = "Check out the workflow-selected environment revision with the reviewed trust settings."
-definition = "sha256:f071b8676cf384551bd2a0743a3e8dfe0e3331e60ff270952f3ac401a4919462"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#native-target-image/step-2"
+id = "workflow:.github/workflows/validate.yml#validate/step-9"
 owner = "CI runner setup"
-purpose = "Provision the workflow-selected Python toolchain."
-definition = "sha256:d8556a154ba577b4fb7426d6aff98a80f298c13dada4bcd4b3402a1110120f7d"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#native-target-image/step-3"
-owner = "CI runner setup"
-purpose = "Provision uv using the reviewed Action reference and tool settings."
-definition = "sha256:e880a52c7ff2f9dbe7d6e592834249fca8ab4c9d93a11ae4b4383a79f0f65095"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#native-target-image/step-4"
-owner = "CI runner setup"
-purpose = "Sync the locked Python environment for the native target build."
-definition = "sha256:3bfcd38027b8b597dd9f8e35277b36a804e993ebb2d9edff0cdd03b02d92222e"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#native-target-image/step-5"
-owner = "Environment project verification"
-purpose = "Build and verify the native browser candidate in CI."
-definition = "sha256:ba8eac7c19915aab2928c5eb58405e5151cbde1b902fe07da3781c7f475e6ac8"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-1"
-owner = "CI checkout and trust"
-purpose = "Check out the tested Environment commit and reviewed source history."
-definition = "sha256:83558a5526f196eaaf7ccbd58d899837d9715a77c25bae769b21becb2afb6771"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-2"
-owner = "CI runner setup"
-purpose = "Provision the workflow-selected Python toolchain."
-definition = "sha256:7fd03b7866477cedc572ce968c7cc1f93b9776e37d745c81ee1c7ac5a57bf831"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#named-checkout-database/step-3"
-owner = "CI runner setup"
-purpose = "Provision uv using the reviewed Action reference and tool settings."
-definition = "sha256:3f778e3bb7da0025d860f55dead63d7e9b3c3e234aad50163db4a466fb9a4f92"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:named-preparation-images"
-owner = "Environment GitOps"
-purpose = "Read immutable image references from the real named preparation renderer and reviewed inputs."
-definition = "sha256:0bd2ff6acdd00f766384d17871e6a278e88bda57fa6bfc11dcb556f9710744d8"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:stage-preparation-images"
-owner = "CI checkout and trust"
-purpose = "Stage the exact Linux AMD64 images using an ephemeral registry login."
-definition = "sha256:fda28557697c1c08c5f99929e28f07e5121eebac4c6636adb072a0585d84aa90"
-
-[[routes]]
-id = "workflow:.github/workflows/validate.yml#named-checkout-database/id:named-preparation-database"
-owner = "Environment GitOps"
-purpose = "Run the disposable PostgreSQL fixture and record revision and image evidence."
-definition = "sha256:3e3094f971970ebd9c13ead97a0d83bd48c3b75a54d50a44a7160fb51617cf01"
+purpose = "Sync the locked Python environment for workspace validation."
+definition = "sha256:16b9fd3f658d4ddbc8ac398a828723cd24561ca06ebec4b4611a81cdf54d2588"

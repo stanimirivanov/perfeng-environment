@@ -129,5 +129,20 @@ successful run and the exact database review digest. Include
 selected workloads must match, and the full operation reruns the read-only checks
 even when manifest comparison finds zero changes.
 
+On the disposable qualification target, compare the successful first and
+repeat runs after reconciliation. The observer checks actual Job completion
+order, both Deployment identities, the retained PVC and PV, and a digest of
+database catalog and migration ledger observations. Keep both outputs
+privately with the approved run receipts.
+
+```bash
+uv run --locked --offline python -m tests.integration.cloudnativepg_checkout_kind \
+  --execute --approval "$FIRST_APPROVAL" --kubeconfig "$CHECKOUT_KUBECONFIG" \
+  > "$CHECKOUT_STATE_DIR/first-snapshot.json"
+uv run --locked --offline python -m tests.integration.cloudnativepg_checkout_kind \
+  --execute --approval "$REPEAT_APPROVAL" --kubeconfig "$CHECKOUT_KUBECONFIG" \
+  --compare-to "$CHECKOUT_STATE_DIR/first-snapshot.json"
+```
+
 For refusal or a lost response, retain all Jobs and database state. Follow
 [CloudNativePG checkout sync recovery](troubleshooting.md#cloudnativepg-checkout-sync-recovery).

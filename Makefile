@@ -76,6 +76,7 @@ verify: check test
 
 render-check:
 	$(UV_RUN) python scripts/validate_cluster.py
+	$(UV_RUN) python -m unittest tests.test_cloudnativepg_checkout_chart
 
 workflow-lint:
 	argo lint --offline --kinds=workflowtemplates gitops/release-workflows
