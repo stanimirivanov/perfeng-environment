@@ -6,12 +6,16 @@ import http.client
 import json
 import os
 import re
+import selectors
+import signal
 import ssl
 import stat
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
@@ -24,6 +28,7 @@ from scripts.cloudnativepg_checkout import HOST, TRUST
 from scripts.cloudnativepg_sync_manifests import (
     APP,
     APPROVAL,
+    ARGO_API_VERSION,
     ARGO_NS,
     PLATFORM_NS,
     REVISION,
@@ -184,25 +189,66 @@ def run(
     command: list[str], *, label: str, data: bytes | None = None, limit: int = 1024 * 1024
 ) -> bytes:
     """Run a bounded local command without disclosing external data."""
+    deadline = time.monotonic() + 30
+    output = bytearray()
     try:
-        result = subprocess.run(
-            command,
-            cwd=ROOT,
-            env={**ENVIRONMENT, "KIND_EXPERIMENTAL_PROVIDER": "docker"},
-            input=data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=True,
-        )
+        with (
+            subprocess.Popen(
+                command,
+                cwd=ROOT,
+                env={**ENVIRONMENT, "KIND_EXPERIMENTAL_PROVIDER": "docker"},
+                stdin=subprocess.PIPE if data is not None else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as process,
+            selectors.DefaultSelector() as pipes,
+        ):
+            try:
+                assert process.stdout is not None
+                os.set_blocking(process.stdout.fileno(), False)
+                pipes.register(process.stdout, selectors.EVENT_READ)
+                pending = memoryview(data or b"")
+                if process.stdin is not None:
+                    if pending:
+                        os.set_blocking(process.stdin.fileno(), False)
+                        pipes.register(process.stdin, selectors.EVENT_WRITE)
+                    else:
+                        process.stdin.close()
+                while pipes.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    for key, event in pipes.select(remaining):
+                        if event == selectors.EVENT_READ:
+                            chunk = os.read(key.fd, min(65536, limit + 1 - len(output)))
+                            if not chunk:
+                                pipes.unregister(key.fd)
+                                continue
+                            output.extend(chunk)
+                            require(len(output) <= limit, f"{label} returned oversized output")
+                        else:
+                            try:
+                                pending = pending[os.write(key.fd, pending) :]
+                            except BrokenPipeError:
+                                pending = pending[len(pending) :]
+                            if not pending:
+                                pipes.unregister(key.fd)
+                                assert process.stdin is not None
+                                process.stdin.close()
+                checked = process.wait(timeout=max(0, deadline - time.monotonic()))
+                require(checked == 0, f"{label} failed (exit {checked}); command output withheld")
+            finally:
+                if process.poll() is None:
+                    process.kill()
     except (OSError, subprocess.SubprocessError):
         raise ValueError(f"{label} failed or timed out; command output withheld") from None
-    require(len(result.stdout) <= limit, f"{label} returned oversized output")
-    return result.stdout
+    return bytes(output)
 
 
 def resource(value: dict[str, Any], kind: str, name: str, namespace: str = "") -> dict[str, Any]:
-    metadata = value.get("metadata", {})
+    metadata = value.get("metadata")
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Unexpected live resource metadata for {kind} {name}")
     require(
         value.get("kind") == kind
         and metadata.get("name") == name
@@ -254,11 +300,13 @@ class Target:
 
     def check_application(self, app: dict[str, Any]) -> None:
         metadata = resource(app, "Application", APP, ARGO_NS)
+        labels = metadata.get("labels")
         require(
-            metadata["uid"] == self.binding["applicationUid"]
+            app.get("apiVersion") == ARGO_API_VERSION
+            and metadata["uid"] == self.binding["applicationUid"]
             and not metadata.get("ownerReferences")
-            and metadata.get("labels", {}).get("app.kubernetes.io/managed-by")
-            == "perfeng-environment"
+            and isinstance(labels, dict)
+            and labels.get("app.kubernetes.io/managed-by") == "perfeng-environment"
             and app.get("spec") == application_spec(self.binding["revision"]),
             "Live Application differs from the approved identity or ordered sources",
         )
@@ -628,6 +676,10 @@ def verify_runtime_url(raw: bytes, password: bytes) -> None:
         ) from None
 
 
+def _argo_timeout(_signum: int, _frame: FrameType | None) -> None:
+    raise TimeoutError
+
+
 @dataclass(frozen=True)
 class Argo:
     origin: str
@@ -667,7 +719,10 @@ class Argo:
         host = origin.hostname
         if host is None:
             raise ValueError("Invalid approved Argo CD origin")
+        # A peer can otherwise reset the socket timeout by slowly sending bytes.
+        previous_alarm = signal.signal(signal.SIGALRM, _argo_timeout)
         try:
+            signal.setitimer(signal.ITIMER_REAL, 15)
             trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             trust.minimum_version = ssl.TLSVersion.TLSv1_2
             trust.load_verify_locations(cadata=self.ca.read_text(encoding="ascii"))
@@ -693,6 +748,10 @@ class Argo:
             require(len(raw) <= 1024 * 1024, "Argo CD response exceeded the size limit")
             payload = json_data(raw)
             require(isinstance(payload, dict), "Argo CD returned an unexpected response")
-            return payload
+            # The Argo CD protobuf API omits empty Kubernetes TypeMeta fields.
+            return {"apiVersion": ARGO_API_VERSION, "kind": "Application"} | payload
         except (ValueError, OSError, http.client.HTTPException):
             raise ValueError("Scoped Argo CD request failed; response details withheld") from None
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_alarm)

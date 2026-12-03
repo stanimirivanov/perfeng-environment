@@ -2231,6 +2231,8 @@ record alone cannot establish that Argo CD accepted the operation.
   output. Review the matching retained receipt and inspect storage, database ownership,
   ledger and effective privileges with the database owner. Preserve any role-only or closed
   Keycloak database until the owner reviews recovery of that partial state.
+  An unsuccessful first-install receipt records verified CloudNativePG storage identities
+  that already exist, including a Cluster or claim still awaiting readiness or binding.
 - When the sync completes but final readiness or Job observation is missing, keep the same
   run pending and finish the observations before issuing repeat approval.
 - Following an unsuccessful terminal run, a repeat still requires a matching earlier

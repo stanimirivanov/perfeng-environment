@@ -33,6 +33,7 @@ from scripts.cloudnativepg_sync_target import (
 )
 from scripts.contracts_inspect import json_data
 from scripts.contracts_materialize import owned_store
+from scripts.control_plane_maintenance import SELECTOR as CONTROL_PLANE_SELECTOR
 
 HOOKS = (
     "checkout-sql-probe",
@@ -52,19 +53,34 @@ JOB_REFUSALS = (
     "CHECKOUT_TRUST",
     "CHECKOUT_INPUT",
     "CHECKOUT_DATABASE",
+    "CHECKOUT_MIGRATION",
     "CHECKOUT_ISSUER",
 )
 
 
-def operation_run(operation: dict[str, Any]) -> str | None:
-    info = operation.get("info", [])
-    if len(info) == 1 and info[0].get("name") == RUN_INFO and matches(RUN_ID, info[0].get("value")):
-        return info[0]["value"]
+def operation_run(operation: object) -> str | None:
+    if not isinstance(operation, dict):
+        return None
+    info = operation.get("info")
+    if isinstance(info, list) and len(info) == 1 and isinstance(info[0], dict):
+        item = info[0]
+        if item.get("name") == RUN_INFO and matches(RUN_ID, item.get("value")):
+            return item["value"]
     return None
 
 
 def operation_state(app: dict[str, Any]) -> dict[str, Any]:
-    return app.get("status", {}).get("operationState") or {}
+    status = app.get("status")
+    if status is None:
+        return {}
+    if not isinstance(status, dict):
+        raise ValueError("Malformed Application status")
+    state = status.get("operationState")
+    if state is None:
+        return {}
+    if not isinstance(state, dict):
+        raise ValueError("Malformed Application operation state")
+    return state
 
 
 def selection(target: Target) -> dict[str, Any]:
@@ -99,21 +115,36 @@ def verify_quiescence(target: Target) -> None:
                 not target.get(PLATFORM_NS, kind, name, optional=True),
                 "First install requires an absent candidate Cluster, workload and hook inventory",
             )
-    for namespace, kind in ((PLATFORM_NS, "pvc"), ("", "pv")):
-        values = json_data(target.kubectl(namespace, "get", kind, "-o", "json"))
-        require(
-            not any(
-                item.get("metadata", {}).get("labels", {}).get("cnpg.io/cluster")
-                == DATABASE_CLUSTER
-                or item.get("metadata", {}).get("name", "").startswith(f"{DATABASE_CLUSTER}-")
-                or item.get("spec", {})
-                .get("claimRef", {})
-                .get("name", "")
-                .startswith(f"{DATABASE_CLUSTER}-")
-                for item in values["items"]
-            ),
-            "First install requires absence of retained candidate storage",
-        )
+    require(
+        not inventory(target, PLATFORM_NS, "replicasets,pods", "-l", CONTROL_PLANE_SELECTOR),
+        "First install requires absence of retained Control Plane ReplicaSets and Pods",
+    )
+    require(
+        not candidate_storage(target, PLATFORM_NS, "pvc")
+        and not candidate_storage(target, "", "pv"),
+        "First install requires absence of retained candidate storage",
+    )
+
+
+def inventory(target: Target, namespace: str, kind: str, *options: str) -> list[dict[str, Any]]:
+    values = json_data(target.kubectl(namespace, "get", kind, *options, "-o", "json"))
+    if not isinstance(values, dict) or not isinstance(values.get("items"), list):
+        raise ValueError(f"Unexpected live inventory for {kind}")
+    items = values["items"]
+    require(all(isinstance(item, dict) for item in items), f"Invalid live inventory for {kind}")
+    return items
+
+
+def candidate_storage(target: Target, namespace: str, kind: str) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in inventory(target, namespace, kind)
+        if item.get("metadata", {}).get("labels", {}).get("cnpg.io/cluster") == DATABASE_CLUSTER
+        or item.get("metadata", {}).get("name", "").startswith(f"{DATABASE_CLUSTER}-")
+        or (item.get("spec", {}).get("claimRef") or {})
+        .get("name", "")
+        .startswith(f"{DATABASE_CLUSTER}-")
+    ]
 
 
 def storage_identity(target: Target) -> dict[str, str]:
@@ -154,31 +185,91 @@ def storage_identity(target: Target) -> dict[str, str]:
         and claim["spec"].get("storageClassName") == selected["storageClass"],
         "Candidate primary and bound claim do not match the live CloudNativePG Cluster",
     )
-    volume_name = claim["spec"]["volumeName"]
-    require(
-        isinstance(volume_name, str) and re.fullmatch(r"[a-z0-9-]{1,253}", volume_name),
-        "Unexpected retained volume name",
-    )
-    volume = target.get("", "pv", volume_name)
-    volume_owner = resource(volume, "PersistentVolume", volume_name)
-    linked = volume["spec"].get("claimRef", {})
-    require(
-        linked.get("name") == name
-        and linked.get("namespace") == PLATFORM_NS
-        and linked.get("uid") == claim_owner["uid"]
-        and volume["spec"].get("persistentVolumeReclaimPolicy") == "Retain"
-        and volume["spec"].get("storageClassName") == selected["storageClass"]
-        and volume["status"].get("phase") == "Bound",
-        "Retained volume does not bind to the exact candidate claim",
-    )
     return {
         "cluster": DATABASE_CLUSTER,
         "clusterUid": owner["uid"],
         "claim": name,
         "claimUid": claim_owner["uid"],
-        "volume": volume_name,
-        "volumeUid": volume_owner["uid"],
-    }
+    } | volume_identity(target, claim, selected["storageClass"])
+
+
+def volume_identity(
+    target: Target, claim: dict[str, Any], storage_class: str, *, optional: bool = False
+) -> dict[str, str]:
+    volume_name = claim["spec"].get("volumeName")
+    if optional and volume_name is None and claim.get("status", {}).get("phase") != "Bound":
+        return {}
+    require(
+        isinstance(volume_name, str) and re.fullmatch(r"[a-z0-9-]{1,253}", volume_name),
+        "Unexpected retained volume name",
+    )
+    volume = target.get("", "pv", volume_name, optional=optional)
+    if optional and not volume:
+        return {}
+    volume_owner = resource(volume, "PersistentVolume", volume_name)
+    claim_owner = claim["metadata"]
+    linked = volume["spec"].get("claimRef", {})
+    require(
+        linked.get("name") == claim_owner["name"]
+        and linked.get("namespace") == PLATFORM_NS
+        and linked.get("uid") == claim_owner["uid"]
+        and volume["spec"].get("persistentVolumeReclaimPolicy") == "Retain"
+        and volume["spec"].get("storageClassName") == storage_class
+        and (optional or volume["status"].get("phase") == "Bound"),
+        "Retained volume does not bind to the exact candidate claim",
+    )
+    return {"volume": volume_name, "volumeUid": volume_owner["uid"]}
+
+
+def failed_install_storage(target: Target) -> dict[str, str] | None:
+    """Observe retained identities from a refused install, even before primary readiness."""
+    database = target.get(
+        PLATFORM_NS, "clusters.postgresql.cnpg.io", DATABASE_CLUSTER, optional=True
+    )
+    claims = candidate_storage(target, PLATFORM_NS, "pvc")
+    if not database:
+        require(
+            not claims and not candidate_storage(target, "", "pv"),
+            "Retained candidate storage has no live CloudNativePG Cluster",
+        )
+        return None
+    lock, _ = deployment_lock()
+    selected = lock["database"]
+    owner = resource(database, "Cluster", DATABASE_CLUSTER, PLATFORM_NS)
+    require(
+        database["spec"].get("imageName") == selected["image"]
+        and database["spec"].get("storage", {}).get("storageClass") == selected["storageClass"]
+        and len(claims) <= 1,
+        "Unexpected database selection or claim inventory after the refused install",
+    )
+    identity = {"cluster": DATABASE_CLUSTER, "clusterUid": owner["uid"]}
+    if not claims:
+        return identity
+    claim = claims[0]
+    name = claim["metadata"].get("name")
+    require(
+        matches(re.compile(rf"{DATABASE_CLUSTER}-[1-9][0-9]*"), name),
+        "Unexpected candidate claim name",
+    )
+    claim_owner = resource(claim, "PersistentVolumeClaim", name, PLATFORM_NS)
+    require(
+        claim["spec"].get("storageClassName") == selected["storageClass"]
+        and any(
+            ref.get("uid") == owner["uid"]
+            and ref.get("kind") == "Cluster"
+            and ref.get("name") == DATABASE_CLUSTER
+            for ref in claim_owner.get("ownerReferences", [])
+        ),
+        "Retained candidate claim lacks the exact CloudNativePG owner and storage class",
+    )
+    return (
+        identity
+        | {
+            "claim": name,
+            "claimUid": claim_owner["uid"],
+        }
+        | volume_identity(target, claim, selected["storageClass"], optional=True)
+    )
 
 
 def ready_workloads(target: Target) -> dict[str, dict[str, str]]:
@@ -408,6 +499,7 @@ def launch(
         target.stage(handoff, record)
         try:
             response = argo.submit(run_id)
+            target.check_application(response)
             operation = (
                 response.get("operation") or operation_state(response).get("operation") or {}
             )
@@ -483,5 +575,7 @@ def reconcile(target: Target, state_directory: Path) -> str:
                     <= workloads["control-plane"]["createdAt"],
                     "Workload observations do not follow the reviewed Job waves",
                 )
+        elif stored["mode"] == "first-install":
+            evidence["storage"] = failed_install_storage(target)
         write_record(store / f"{run_id}.json", evidence)
         return phase

@@ -10,6 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "perfeng-cloudnativepg-checkout"
+ARGO_API_VERSION = "argoproj.io/v1alpha1"
 ARGO_NS = "argocd"
 PLATFORM_NS = "perf-platform"
 APPROVAL = "perfeng-checkout-approval"
@@ -86,6 +87,16 @@ def application_spec(revision: str) -> dict[str, Any]:
     }
 
 
+def _cel_literal(value: Any) -> str:
+    # CEL checks every collection's element types before evaluating dyn().
+    if isinstance(value, dict):
+        entries = (f"{json.dumps(key)}: dyn({_cel_literal(item)})" for key, item in value.items())
+        return "{" + ", ".join(entries) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(f"dyn({_cel_literal(item)})" for item in value) + "]"
+    return json.dumps(value)
+
+
 def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
     """Allow only the reviewed Application and the reserved full-sync operation."""
     name = f"{APP}.perfeng.io"
@@ -96,7 +107,7 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
     ]
     validation = [
         (
-            f"dyn(object.spec) == {json.dumps(app_spec)}",
+            f"dyn(object.spec) == {_cel_literal(app_spec)}",
             "The CloudNativePG checkout Application must use the exact reviewed sources and spec.",
         ),
         (
@@ -104,7 +115,7 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
             f"(request.userInfo.username == {json.dumps(ARGO_CONTROLLER)} && "
             "has(object.status.operationState) && "
             f"object.status.operationState.phase in {json.dumps(TERMINAL_PHASES)} && "
-            "object.status.operationState.operation == oldObject.operation)",
+            "dyn(object.status.operationState.operation) == dyn(oldObject.operation))",
             "Only the application controller may clear the matching terminal operation.",
         ),
         (
@@ -124,8 +135,8 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
         ),
         (
             "!variables.submitting || "
-            f'dyn(object.operation.sync) == {{"revisions": {json.dumps(revisions)}, '
-            '"sources": dyn(object.spec.sources), "syncStrategy": {"hook": {}}}',
+            f'dyn(object.operation.sync) == {{"revisions": dyn({json.dumps(revisions)}), '
+            '"sources": dyn(object.spec.sources), "syncStrategy": dyn({"hook": {}})}',
             "CloudNativePG checkout sync requires an exact pinned full sync with hooks and no options.",
         ),
     ]
@@ -248,7 +259,7 @@ def render(revision: str) -> list[dict[str, Any]]:
             "data": {"run-id": "aWRsZQ=="},
         },
         {
-            "apiVersion": "argoproj.io/v1alpha1",
+            "apiVersion": ARGO_API_VERSION,
             "kind": "AppProject",
             "metadata": metadata,
             "spec": {
@@ -276,7 +287,7 @@ def render(revision: str) -> list[dict[str, Any]]:
         },
         *admission_policies(app_spec),
         {
-            "apiVersion": "argoproj.io/v1alpha1",
+            "apiVersion": ARGO_API_VERSION,
             "kind": "Application",
             "metadata": metadata,
             "spec": app_spec,
