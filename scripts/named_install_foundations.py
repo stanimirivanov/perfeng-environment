@@ -3,8 +3,10 @@
 from datetime import datetime
 from urllib.parse import urlencode
 
+import yaml
+
 from . import gitops
-from .control_plane_release import CLUSTER_NAME, CLUSTER_UID, ROOT, mapping, string
+from .control_plane_release import CLUSTER_NAME, CLUSTER_UID, ROOT, mapping, revision_reader, string
 from .named_install_substrate import CONTAINER_ID, LiveReads, ready, require_fields
 
 CORE = "/api/v1/namespaces/perf-platform"
@@ -104,24 +106,32 @@ def verify_application(kube: LiveReads, expected: dict, uid: str, parent: str | 
     return name
 
 
-def verify_endpoints(kube: LiveReads, name: str, service_uid: str, pod: dict) -> None:
+def verify_endpoints(
+    kube: LiveReads,
+    name: str,
+    service_uid: str,
+    pod: dict,
+    *,
+    namespace: str = "perf-platform",
+    port: tuple[str, int] | None = None,
+) -> None:
     query = urlencode({"labelSelector": f"kubernetes.io/service-name={name}"})
-    path = f"/apis/discovery.k8s.io/v1/namespaces/perf-platform/endpointslices?{query}"
+    path = f"/apis/discovery.k8s.io/v1/namespaces/{namespace}/endpointslices?{query}"
     slices = kube.obj(path, f"{name} Service endpoints", "EndpointSliceList", "discovery.k8s.io/v1")
-    message = f"{name} Service does not resolve uniquely to the ready datastore Pod"
+    message = f"{name} Service does not resolve uniquely to the ready Pod"
     items = slices.get("items")
     if not isinstance(items, list) or len(items) != 1:
         raise ValueError(message)
     endpoint_slice = items[0]
     metadata = endpoint_slice.get("metadata", {})
-    require_fields(metadata, {"namespace": "perf-platform"}, message)
+    require_fields(metadata, {"namespace": namespace}, message)
     if metadata.get("deletionTimestamp"):
         raise ValueError(message)
-    port_name, port = DATASTORES[name]
+    port_name, port_number = port or DATASTORES[name]
     ports = endpoint_slice.get("ports")
     if not isinstance(ports, list) or len(ports) != 1:
         raise ValueError(message)
-    require_fields(ports[0], {"name": port_name, "port": port, "protocol": "TCP"}, message)
+    require_fields(ports[0], {"name": port_name, "port": port_number, "protocol": "TCP"}, message)
     require_fields(metadata.get("labels"), {"kubernetes.io/service-name": name}, message)
     owned_by(
         metadata, {"apiVersion": "v1", "kind": "Service", "name": name, "uid": service_uid}, message
@@ -313,8 +323,9 @@ def verify_foundations(
         applications["root"],
     )
     observed = {}
+    read = revision_reader(ROOT, gitops.REPOSITORY_URL, revision)
     for name in DATASTORES:
-        app = gitops.load_yaml(ROOT / gitops.NAMED_CHECKOUT_DIRECTORY / f"{name}-application.yaml")
+        app = yaml.safe_load(read(f"{gitops.NAMED_CHECKOUT_DIRECTORY}/{name}-application.yaml"))
         app_name = verify_application(kube, app, applications[name], root)
         observed[name] = verify_datastore(kube, name, app_name, approved[name])
     return observed

@@ -75,6 +75,16 @@ def substrate_responses() -> FixtureResponses:
             f"{CLUSTER}-{suffix}",
             status={
                 "conditions": ready,
+                "addresses": [
+                    {
+                        "type": "InternalIP",
+                        "address": {
+                            "control-plane": "172.20.0.2",
+                            "worker": "172.20.0.3",
+                            "worker2": "172.20.0.4",
+                        }[suffix],
+                    },
+                ],
                 "nodeInfo": {
                     "operatingSystem": "linux",
                     "architecture": "amd64",
@@ -96,6 +106,7 @@ def substrate_responses() -> FixtureResponses:
         "/readyz": (200, "ok"),
         NODES: (200, {"apiVersion": "v1", "kind": "NodeList", "items": nodes}),
         ARGO_NAMESPACE: (200, argocd),
+        **{f"{NODES}/{node['metadata']['name']}": (200, node) for node in nodes},
     }
     status = {
         "observedGeneration": 1,
@@ -224,6 +235,7 @@ def approved_inputs(private: Path, endpoint: str) -> dict[str, str]:
                 "clusterDNS": True,
                 "crossNamespacePolicy": True,
                 "qualificationGatewayRemoved": True,
+                "listener": {"privateAddress": "172.20.0.4"},
             },
             "storage": {
                 "serviceDNS": True,

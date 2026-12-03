@@ -72,6 +72,7 @@ class Approval:
     profile: dict[str, Any]
     repo_server: RepoServerIdentity
     daemon_id: str
+    private_gateway_address: str | None
 
     def checkpoint(self) -> dict[str, Any]:
         return {
@@ -230,7 +231,10 @@ def approved_inputs(
             raise ValueError(f"{name} bytes differ from the approved receipt digest")
         return document
 
-    check_qualification(approved_receipt("infrastructureQualification"), binding, profile)
+    qualification = approved_receipt("infrastructureQualification")
+    check_qualification(qualification, binding, profile)
+    listener = qualification["capabilities"]["network"].get("listener")
+    private_address = listener.get("privateAddress") if isinstance(listener, dict) else None
     bootstrap = approved_receipt("infrastructureArgoBootstrap")
     require_fields(
         bootstrap,
@@ -267,6 +271,7 @@ def approved_inputs(
         profile["cluster"],
         server,
         string(bootstrap.get("daemonId"), DAEMON_ID, "approved Docker daemon ID"),
+        private_address if isinstance(private_address, str) else None,
     )
 
 

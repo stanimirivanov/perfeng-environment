@@ -41,7 +41,7 @@ def digest(value: dict) -> str:
     return hashlib.sha256(encoded(value)).hexdigest()
 
 
-def write_record(path: Path, value: dict) -> str:
+def write_record(path: Path, value: dict, *, label: str = "preparation record") -> str:
     """Flush an owner-only immutable record and its directory before reporting success."""
     body = encoded(value)
     try:
@@ -65,7 +65,7 @@ def write_record(path: Path, value: dict) -> str:
         finally:
             os.close(fd)
     except OSError:
-        raise ValueError(f"Cannot save private preparation record {path.name}") from None
+        raise ValueError(f"Cannot save private {label} {path.name}") from None
     return hashlib.sha256(body).hexdigest()
 
 

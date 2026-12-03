@@ -81,6 +81,16 @@ jobs:
           chmod +x "$client_dir/kubectl"
           "$client_dir/kubectl" version --client
           echo "$client_dir" >> "$GITHUB_PATH"
+      - name: Install Helm for offline rendering
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz --output "$RUNNER_TEMP/helm.tar.gz"
+          expected="$(tr -d '\r\n' < perfeng-environment/.helm-linux-amd64.sha256)"
+          echo "${expected}  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
       - name: Report toolchain
         run: make doctor
         working-directory: perfeng-environment
@@ -113,16 +123,6 @@ jobs:
       - name: Validate native gateway configuration without starting a server
         run: make native-gateway-check
         working-directory: perfeng-environment
-      - name: Install Helm for offline rendering
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --location https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz --output "$RUNNER_TEMP/helm.tar.gz"
-          expected="$(tr -d '\r\n' < perfeng-environment/.helm-linux-amd64.sha256)"
-          echo "${expected}  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
       - name: Validate local Kubernetes manifests offline
         if: runner.os == 'Linux'
         run: make render-check
