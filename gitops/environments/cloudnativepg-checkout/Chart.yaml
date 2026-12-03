@@ -1,0 +1,5 @@
+apiVersion: v2
+name: perfeng-cloudnativepg-checkout
+description: Ordered CloudNativePG and Keycloak resources for the designated checkout
+type: application
+version: 0.1.0
