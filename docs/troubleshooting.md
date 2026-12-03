@@ -2217,6 +2217,28 @@ explicit-CA or wire bounds to obtain PASS. The fixture still cleans up its owned
 container; a PASS remains NOT_ADMITTED for browser/session/shared-pilot serving.
 See [BFF transaction qualification](keycloak-qualification.md#bff-owned-transaction-consumer).
 
+## CloudNativePG checkout sync recovery
+
+Use the same review files, dedicated kubeconfig and state directory described in the
+[checkout sync guide](cloudnativepg-checkout-sync.md). The launch message and a pending
+record alone cannot establish that Argo CD accepted the operation.
+
+- On an uncertain submission, reconcile the exact pending run ID. Check both the live
+  Application's operation and its terminal operation state. Retain the record and handoff
+  if neither contains that ID. Foundation Operations must resolve the uncertainty before
+  issuing a fresh approval.
+- On a hook refusal or unsuccessful terminal result, retain the Job, its Pods and sanitized
+  output. Review the matching retained receipt and inspect storage, database ownership,
+  ledger and effective privileges with the database owner. Preserve any role-only or closed
+  Keycloak database until the owner reviews recovery of that partial state.
+- When the sync completes but final readiness or Job observation is missing, keep the same
+  run pending and finish the observations before issuing repeat approval.
+- Following an unsuccessful terminal run, a repeat still requires a matching earlier
+  successful installation and fresh DBA review. Another first install requires verified
+  candidate absence, a matching terminal prior record and a fresh DBA review using
+  `decision` set to `confirm-absence` and `storage` set to `null`. Any cleanup or data
+  repair follows the separate ownership path with explicit approval.
+
 ## Named checkout preview refusals
 
 - If the named checkout verifier cannot read the release revision, stage the
