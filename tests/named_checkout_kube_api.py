@@ -178,6 +178,7 @@ def kubernetes_api(
     redirects: dict[str, str] | None = None,
     expected_bearer: str | None = None,
     before_job_create: Callable[[dict], None] | None = None,
+    before_get: Callable[[Request], None] | None = None,
 ):
     requests: list[Request] = []
     reads: dict[tuple[str, str], dict[str, Any] | str] = {}
@@ -236,7 +237,10 @@ def kubernetes_api(
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
-            requests.append(Request("GET", url.path, query))
+            request = Request("GET", url.path, query)
+            requests.append(request)
+            if before_get is not None:
+                before_get(request)
             if (
                 expected_bearer is not None
                 and self.headers.get("Authorization") != f"Bearer {expected_bearer}"

@@ -1,5 +1,6 @@
 """Verify the named foundation Applications and their retained datastores."""
 
+from datetime import datetime
 from urllib.parse import urlencode
 
 from . import gitops
@@ -65,16 +66,39 @@ def verify_application(kube: LiveReads, expected: dict, uid: str, parent: str | 
     if live != spec:
         raise ValueError(message)
     status = value.get("status", {})
+    message = f"{label} is syncing, has unresolved conditions or has an incomplete operation"
+    if value.get("operation") is not None or status.get("conditions", []) != []:
+        raise ValueError(message)
+    if (operation := status.get("operationState")) is not None:
+        require_fields(operation, {"phase": "Succeeded"}, message)
+        try:
+            started = datetime.fromisoformat(operation["startedAt"])
+            finished = datetime.fromisoformat(operation["finishedAt"])
+            if started.tzinfo is None or finished.tzinfo is None or finished < started:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(message) from None
+        if not isinstance(operation.get("syncResult"), dict) or not operation["syncResult"]:
+            raise ValueError(message)
+
+    source_key = "sources" if "sources" in spec else "source"
     pins = (
         {"revisions": [part["targetRevision"] for part in spec["sources"]]}
-        if "sources" in spec
+        if source_key == "sources"
         else {"revision": spec["source"]["targetRevision"]}
     )
-    require_fields(
-        status.get("sync"),
-        {"status": "Synced"} | pins,
-        f"{label} is not Synced at the pinned revision",
-    )
+    sync = status.get("sync")
+    message = f"{label} is not Synced against the pinned source and destination"
+    require_fields(sync, {"status": "Synced"} | pins, message)
+    if set(sync) != set(pins) | {"status", "comparedTo"}:
+        raise ValueError(message)
+    comparison = sync.get("comparedTo")
+    if source_key == "sources" and isinstance(comparison, dict):
+        # Argo serializes its unused single-source struct with an empty repoURL.
+        if comparison.get("source") == {"repoURL": ""}:
+            comparison = {key: value for key, value in comparison.items() if key != "source"}
+    if comparison != {"destination": spec["destination"], source_key: spec[source_key]}:
+        raise ValueError(message)
     if parent is not None:
         require_fields(status.get("health"), {"status": "Healthy"}, f"{label} is not Healthy")
     return name
@@ -130,6 +154,8 @@ def verify_datastore(
     )
     message = f"The approved {name} StatefulSet changed ownership, identity or readiness"
     metadata = metadata_of(set_value, name, namespace, message)
+    if metadata.get("ownerReferences", []) != []:
+        raise ValueError(message)
     require_fields(metadata, {"uid": approved["statefulSetUID"]}, message)
     require_fields(
         metadata.get("annotations"),
@@ -201,6 +227,8 @@ def verify_datastore(
     )
     message = f"The approved {name} PVC changed identity or binding"
     claim_meta = metadata_of(claim, claim_name, namespace, message)
+    if claim_meta.get("ownerReferences", []) != []:
+        raise ValueError(message)
     require_fields(claim_meta, {"uid": approved["claimUID"]}, message)
     require_fields(claim_meta.get("labels"), labels, message)
     volume_name = approved["volumeName"]
@@ -212,6 +240,8 @@ def verify_datastore(
     volume = kube.obj(f"/api/v1/persistentvolumes/{volume_name}", f"{name} PV", "PersistentVolume")
     message = f"The approved {name} PV changed identity or claim binding"
     volume_meta = metadata_of(volume, volume_name, None, message)
+    if volume_meta.get("ownerReferences", []) != []:
+        raise ValueError(message)
     require_fields(volume_meta, {"uid": approved["volumeUID"]}, message)
     require_fields(volume.get("status"), {"phase": "Bound"}, message)
     require_fields(volume.get("spec"), {"storageClassName": "standard"}, message)

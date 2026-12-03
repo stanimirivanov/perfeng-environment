@@ -5,12 +5,15 @@ import os
 import secrets
 import socket
 import subprocess
-from contextlib import suppress
+import sys
+from contextlib import redirect_stdout, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread, Timer
 from urllib.parse import urlsplit
 
-from .named_install_substrate import LiveReads, require_fields
+from . import cluster
+from .control_plane_health import parse_checkout_kubeconfig, selected_kubeconfig_entry
+from .named_install_substrate import Approval, LiveReads, authority_bytes, require_fields
 from .workspace import unique_object
 
 MAX_JOB_BYTES = 65536
@@ -19,7 +22,33 @@ CREATE_REFUSAL = (
 )
 
 
-def create_job(kube: LiveReads, manifest: bytes) -> dict:
+def verify_create_target(kube: LiveReads, approval: Approval) -> None:
+    """Match the active local daemon and kind trust to the approved API snapshot."""
+    binding = approval.binding
+    with cluster.command_deadline(15), redirect_stdout(sys.stderr):
+        cluster.verify_local_docker()
+        daemon = cluster.run(["docker", "info", "--format", "{{.ID}}"]).strip()
+        if daemon != approval.daemon_id:
+            raise ValueError(
+                "The active local Docker daemon differs from the approved Docker daemon"
+            )
+        raw = cluster.run(["kind", "get", "kubeconfig", "--name", binding.cluster_name])
+    message = "The named kind cluster differs from the approved API endpoint or CA"
+    try:
+        config = parse_checkout_kubeconfig(raw, message)
+        context = selected_kubeconfig_entry(config, "context", binding.context)
+        selected = selected_kubeconfig_entry(config, "cluster", context["cluster"])
+        if (
+            set(selected) != {"server", "certificate-authority-data"}
+            or selected["server"] != binding.api_server
+            or authority_bytes(selected["certificate-authority-data"]) != kube.authority
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError(message) from None
+
+
+def create_job(kube: LiveReads, manifest: bytes, *, kubectl: str | os.PathLike[str]) -> dict:
     """Use native kubectl without exposing the target credential or retrying the create."""
     if not manifest or len(manifest) > MAX_JOB_BYTES:
         raise ValueError("Invalid reviewed preparation Job size")
@@ -120,7 +149,7 @@ def create_job(kube: LiveReads, manifest: bytes) -> dict:
             try:
                 subprocess.run(
                     [
-                        "kubectl",
+                        os.fspath(kubectl),
                         "--kubeconfig=/dev/null",
                         f"--server=http://127.0.0.1:{server.server_port}",
                         "--request-timeout=10s",

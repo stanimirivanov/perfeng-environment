@@ -23,18 +23,12 @@ STEPS = (
     "runtime-grants",
     "execution-registry",
 )
+DB_STEPS = frozenset(STEPS[1:6])
+CONFIG_STEPS = {"bucket", "schema-qualification", "runtime-grants"}
 ROLE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,95}")
 ATTEMPT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 JOURNAL_FILE = re.compile(r"record-[0-9]{4}\.json")
 MAX_RECORDS = 100
-INPUT_FIELDS = {
-    "configMapUID",
-    "configMapSha256",
-    "caUID",
-    "caSha256",
-    "tlsReceiptSha256",
-    "schemaAbsenceSha256",
-}
 
 
 def encoded(value: dict) -> bytes:
@@ -131,26 +125,26 @@ class Journal:
             name = string(data["jobName"], CLUSTER_NAME, "preparation Job name")
             if name in self.names:
                 raise ValueError(message)
-            inputs = data["inputs"]
-            if not isinstance(inputs, dict) or set(inputs) - INPUT_FIELDS:
-                raise ValueError(message)
+            step = data["step"]
+            fields = {"configMapUID", "configMapSha256"} if step in CONFIG_STEPS else set()
+            if step in DB_STEPS:
+                fields.update({"caUID", "caSha256", "tlsReceiptSha256"})
+            if step == "migration":
+                fields.add("schemaAbsenceSha256")
+            inputs = mapping(data["inputs"], fields, f"recorded {step} inputs")
             for key, value in inputs.items():
                 string(value, CLUSTER_UID if key.endswith("UID") else SHA256, f"recorded {key}")
             self.pending = Attempt(
-                data["step"],
+                step,
                 attempt_id,
                 name,
                 string(data["manifestSha256"], SHA256, "reviewed Job manifest digest"),
-                inputs,
+                dict(inputs),
             )
             self.names.add(name)
         elif event_type == "transfer":
             mapping(data, {"from", "to", "decisionSha256"}, "installer transfer")
-            if (
-                self.pending is not None
-                or self.installer != data["from"]
-                or self.installer == data["to"]
-            ):
+            if self.installer != data["from"] or self.installer == data["to"]:
                 raise ValueError(message)
             string(data["decisionSha256"], SHA256, "transfer approval digest")
             self.installer = string(data["to"], ROLE_NAME, "incoming installer")

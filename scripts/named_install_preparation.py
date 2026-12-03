@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -10,9 +11,11 @@ from . import named_install_jobs as jobs
 from . import named_install_preparation_evidence as evidence
 from . import named_install_substrate as substrate
 from .control_plane_release import CLUSTER_UID, SHA256, mapping, string
-from .named_install_create import create_job
+from .named_install_create import create_job, verify_create_target
 from .named_install_foundations import retained_datastores, verify_foundations
 from .named_install_handoff import (
+    CONFIG_STEPS,
+    DB_STEPS,
     ROLE_NAME,
     STEPS,
     Attempt,
@@ -24,8 +27,6 @@ from .named_install_handoff import (
     write_record,
 )
 
-DB_STEPS = frozenset(STEPS[1:6])
-CONFIG_STEPS = {"bucket", "schema-qualification", "runtime-grants"}
 OWNERS = {"operations", "database", "storage", "registry"}
 
 
@@ -151,10 +152,14 @@ class CurrentReads:
         )
 
 
-def observe(state: Journal, current: CurrentReads, inventory: dict[str, dict]) -> None:
+def verify_completed(state: Journal, current: CurrentReads, inventory: dict[str, dict]) -> None:
     for attempt, recorded in state.completed:
         if current.observed_job(attempt, inventory) != recorded:
             raise ValueError(f"The recorded {attempt.step} Pod or result changed")
+
+
+def observe(state: Journal, current: CurrentReads, inventory: dict[str, dict]) -> None:
+    verify_completed(state, current, inventory)
     if state.pending is None:
         return
     if state.pending.uid is None:
@@ -176,9 +181,7 @@ def resolve(state: Journal, current: CurrentReads, inventory: dict[str, dict], p
     owner = current.approval.owners[owner_role]
     if owner == state.installer:
         raise ValueError("Job resolution requires an independent owner")
-    for prior, recorded in state.completed:
-        if current.observed_job(prior, inventory) != recorded:
-            raise ValueError(f"The recorded {prior.step} Pod or result changed")
+    verify_completed(state, current, inventory)
     expected = (
         current.approval.identity()
         | attempt.identity()
@@ -266,11 +269,16 @@ def submit(args: argparse.Namespace, state: Journal, current: CurrentReads) -> d
                 tls,
                 roles["jobUID"],
             )
+    kubectl = shutil.which("kubectl")
+    if kubectl is None:
+        raise ValueError("Preparation submission requires kubectl on PATH")
+    kubectl = os.path.abspath(kubectl)
+    verify_create_target(current.kube, approval.substrate)
     substrate.verify_live_identity(current.kube, approval.substrate.binding)
     identity = {"step": step, "attemptID": attempt_id, "jobName": name}
     state.append("attempt", identity | {"manifestSha256": digest(manifest), "inputs": inputs})
     try:
-        live = create_job(current.kube, encoded(manifest))
+        live = create_job(current.kube, encoded(manifest), kubectl=kubectl)
         uid = jobs.identified_job(live, manifest)
     except (ValueError, AttributeError, KeyError, TypeError):
         raise ValueError(
@@ -281,8 +289,6 @@ def submit(args: argparse.Namespace, state: Journal, current: CurrentReads) -> d
 
 
 def transfer(state: Journal, current: CurrentReads, path: Path) -> dict:
-    if state.pending is not None:
-        raise ValueError("Resolve the current Job attempt before transferring the handoff")
     owner = current.approval.owners["operations"]
     if owner == state.installer:
         raise ValueError("Installer transfer requires an independent Operations owner")
@@ -335,6 +341,7 @@ def complete(args: argparse.Namespace, state: Journal, current: CurrentReads) ->
         approval.owners["database"],
         current.datastores["postgres"],
         current.postgres_ca(),
+        journal_head=state.head,
     )
     policy, policy_receipt = evidence.selected_policy(
         args.policy_bytes,
@@ -397,6 +404,10 @@ def run(
         )
         if args.installer != state.installer:
             raise ValueError("Only the active installer may use the preparation handoff")
+        for attempt, result in state.completed:
+            jobs.verify_recorded_result(
+                attempt, result, substrate_approval.revision, approval.runtime_images
+            )
         if not args.execute:
             result = progress(state, approval)
             result.pop("verifiedJobs")
@@ -416,13 +427,14 @@ def run(
         if action == "resolve":
             resolution = resolve(state, current, inventory, args.owner_decision)
             return progress(state, approval) | resolution
+        if action == "transfer":
+            verify_completed(state, current, inventory)
+            transfer_result = transfer(state, current, args.owner_decision)
+            return progress(state, approval) | transfer_result
         observe(state, current, inventory)
         if action == "submit":
             return approval.identity() | {"stage": "preparation"} | submit(args, state, current)
-        if action == "transfer":
-            transfer_result = transfer(state, current, args.owner_decision)
-            return progress(state, approval) | transfer_result
-        if state.next_step() is None:
+        if state.next_step() is None and args.checkpoint is not None:
             return complete(args, state, current)
         substrate.verify_live_identity(kube, substrate_approval.binding)
         return progress(state, approval) | {"datastores": observed}

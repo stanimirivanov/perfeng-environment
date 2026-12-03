@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 import yaml
 
 from . import gitops
-from .control_plane_release import CLUSTER_NAME, CLUSTER_UID, IMAGE_DIGEST, ROOT, string
+from .control_plane_release import CLUSTER_NAME, CLUSTER_UID, IMAGE_DIGEST, ROOT, mapping, string
 from .named_install_foundations import metadata_of, owned_by
 from .named_install_handoff import STEPS, Attempt, digest, encoded
 from .named_install_substrate import LiveReads, require_fields
@@ -283,32 +283,28 @@ def terminal_status(job: dict, step: str) -> bool:
     return False
 
 
-def result_marker(step: str, container: dict, logs: bytes) -> str:
+def expected_markers(step: str, container: dict) -> tuple[str, ...]:
     if step == "execution-registry":
-        marker = container["args"][-1].split("@", 1)[1]
-        accepted = logs.strip() == marker.encode()
+        return (container["args"][-1].split("@", 1)[1],)
+    if step == "keycloak-database":
+        return tuple(
+            f"Keycloak database owner and application login verified with {tls}."
+            for tls in ("TLSv1.2", "TLSv1.3")
+        )
+    return (MARKERS[step],)
+
+
+def result_marker(step: str, container: dict, logs: bytes) -> str:
+    markers = expected_markers(step, container)
+    if step == "execution-registry":
+        [marker] = markers
+        if logs.strip() == marker.encode():
+            return marker
     else:
-        markers = (
-            [
-                f"Keycloak database owner and application login verified with {tls}."
-                for tls in ("TLSv1.2", "TLSv1.3")
-            ]
-            if step == "keycloak-database"
-            else [MARKERS[step]]
-        )
-        marker = next(
-            (
-                candidate
-                for candidate in markers
-                if logs.rstrip().endswith(b"\n" + candidate.encode())
-                or logs.strip() == candidate.encode()
-            ),
-            "",
-        )
-        accepted = bool(marker)
-    if not accepted:
-        raise ValueError(f"The {step} Job did not report the expected reviewed result")
-    return marker
+        for marker in markers:
+            if logs.rstrip().endswith(b"\n" + marker.encode()) or logs.strip() == marker.encode():
+                return marker
+    raise ValueError(f"The {step} Job did not report the expected reviewed result")
 
 
 def already_reviewed(attempt: Attempt, revision: str) -> dict:
@@ -316,6 +312,41 @@ def already_reviewed(attempt: Attempt, revision: str) -> dict:
     if expected["metadata"]["name"] != attempt.name or digest(expected) != attempt.manifest:
         raise ValueError(f"Recorded {attempt.step} Job no longer matches the reviewed render")
     return expected
+
+
+def approved_image(container: dict, observed: object, runtime_images: dict[str, set[str]]) -> bool:
+    pinned = container["image"].rsplit("@", 1)[1]
+    return isinstance(observed, str) and (
+        observed == pinned or observed in runtime_images.get(pinned, ())
+    )
+
+
+def verify_recorded_result(
+    attempt: Attempt, data: dict, revision: str, runtime_images: dict[str, set[str]]
+) -> None:
+    expected = already_reviewed(attempt, revision)
+    containers = {
+        container["name"]: container
+        for container in expected["spec"]["template"]["spec"]["containers"]
+    }
+    step = attempt.step
+    images = mapping(data["images"], set(containers), f"recorded {step} images")
+    if any(
+        not approved_image(container, images[name], runtime_images)
+        for name, container in containers.items()
+    ):
+        raise ValueError(f"The recorded {step} images differ from the approved digests")
+    message = f"The recorded {step} result differs from the reviewed result"
+    if step == "migration":
+        if data["result"] != {"migration": "complete"}:
+            raise ValueError(message)
+        return
+    results = mapping(data["result"], set(containers), f"recorded {step} result")
+    if any(
+        results[name] not in expected_markers(step, container)
+        for name, container in containers.items()
+    ):
+        raise ValueError(message)
 
 
 def verify_job(
@@ -383,14 +414,13 @@ def verify_job(
         [status] = matching
         require_fields(status, {"restartCount": 0}, message)
         require_fields(status.get("state", {}).get("terminated"), {"exitCode": 0}, message)
-        expected_digest = container["image"].rsplit("@", 1)[1]
         image_id = status.get("imageID")
         observed_digest = (
             image_id.removeprefix("containerd://").rsplit("@", 1)[-1]
             if isinstance(image_id, str)
             else None
         )
-        if observed_digest not in ({expected_digest} | runtime_images.get(expected_digest, set())):
+        if not approved_image(container, observed_digest, runtime_images):
             raise ValueError(message)
         images[name] = observed_digest
         if attempt.step != "migration":

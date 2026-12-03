@@ -431,16 +431,20 @@ uv run --locked --offline python -m scripts.named_install --stage preparation --
   --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER"
 ```
 
-Use the same live command for first verification and resume. Set
-`CHECKOUT_PREPARATION_CHECKPOINT` to an unused path directly inside the
-handoff. The other three paths are supplied when verifying the completed
-stage. Run this command again after a confirmed Job has finished.
+Use the same live command for first verification and resume. Run it again
+after a confirmed Job has finished. Leave `CHECKOUT_PREPARATION_CHECKPOINT`
+unset until all seven Jobs are verified and the owners deliver the completion
+evidence. To save that checkpoint, set the variable to an unused path directly
+inside the handoff and supply the three evidence paths.
 
 ```bash
 (
   set +x
   set -euo pipefail
   evidence=()
+  if [[ -n "${CHECKOUT_PREPARATION_CHECKPOINT:-}" ]]; then
+    evidence+=(--checkpoint "$CHECKOUT_PREPARATION_CHECKPOINT")
+  fi
   if [[ -n "${CHECKOUT_POSTGRES_TLS:-}" ]]; then
     evidence+=(--postgres-tls "$CHECKOUT_POSTGRES_TLS")
   fi
@@ -452,8 +456,7 @@ stage. Run this command again after a confirmed Job has finished.
     --k8s-root "$K8S_ROOT" --infrastructure-root "$INFRASTRUCTURE_ROOT" \
     --evidence-dir "$CHECKOUT_SUBSTRATE_EVIDENCE" --prior-checkpoint "$CHECKOUT_PRIOR_CHECKPOINT" \
     --handoff "$CHECKOUT_HANDOFF" --installer "$CHECKOUT_INSTALLER" \
-    --execute --kubeconfig "$CHECKOUT_KUBECONFIG" --checkpoint "$CHECKOUT_PREPARATION_CHECKPOINT" \
-    "${evidence[@]}"
+    --execute --kubeconfig "$CHECKOUT_KUBECONFIG" "${evidence[@]}"
 )
 ```
 
@@ -649,8 +652,11 @@ submitting the next.
 | `execution-registry` | `perf-generators`, owned execution-registry pull Secret | 240 s | Both containers report the expected k6 and Analysis digests. Verify pull access separately on the fresh target. |
 
 Set `PREPARATION_STEP` to the next step from live verification. Use that
-step's reviewed render in `CHECKOUT_REVIEW_DIR`. The command saves the
-attempt before invoking native kubectl for one Job creation.
+step's reviewed render in `CHECKOUT_REVIEW_DIR`. Submission checks the local
+Docker socket and daemon against the approved Infrastructure bootstrap
+receipt, then matches the named kind cluster's endpoint and trust to the
+verified API connection. The command saves the attempt before invoking
+native kubectl for one Job creation.
 
 ```bash
 (
@@ -717,7 +723,10 @@ the common binding fields plus `owner`, `decision: transfer`, the current
 `journalSha256`, `activeInstaller` and `incomingInstaller`. Run the
 transfer as the current installer after verifying recorded progress. The
 incoming installer sets `CHECKOUT_INSTALLER` to their approved name and
-runs live verification against the same handoff before submitting a Job.
+runs against the same handoff. Transfer preserves any pending attempt. The
+incoming installer uses preview to identify an uncertain attempt and obtain
+owner resolution, or observes an acknowledged Job through live verification.
+Wait for that result before submitting the next Job.
 
 ```bash
 uv run --locked --offline python -m scripts.named_install --stage preparation --action transfer \
@@ -730,14 +739,53 @@ uv run --locked --offline python -m scripts.named_install --stage preparation --
 
 ### Verify the policy and save the completed checkpoint
 
-Use the approved storage endpoint for the verified SeaweedFS Service and the
-restricted reader in the [checkout policy procedure](checkout-fresh-install.md#verify-or-publish-the-checkout-policy).
-Use the named package at `8678185529e58226663d6d253b19c9423fed6e4e` and
-`bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json` as the
-reviewed source. Save the actual object read at `CHECKOUT_POLICY_BYTES`.
-Require `bytes 0-497/498` and equality of all 498 bytes. If first publication
-is authorized, follow the conditional first-write procedure and then repeat
-the restricted read. Preserve the observed bytes for verification.
+With the checkpoint path unset, verify live progress until
+`lastVerifiedStep` is `execution-registry` and `nextStep` is null. Give that
+`journalSha256` to the DBA and obtain a fresh observation through the
+approved DBA route to the current PostgreSQL Service. Obtain the serving
+leaf certificate from the live PostgreSQL TLS handshake, validate the chain
+and Service DNS identity against the approved CA, and hash the leaf's DER
+bytes. Use the certificate presented on the connection so this observation
+requires no Kubernetes Secret reads. Verify the authenticated session and
+protocol as described above. The completion TLS receipt includes the common
+TLS fields and this exact `journalSha256`. Point `CHECKOUT_POSTGRES_TLS`
+to this new receipt. The DBA's first-install schema-absence receipt belongs
+to the migration attempt.
+
+Set `CHECKOUT_STORE_ENDPOINT` to the approved route to the verified
+SeaweedFS Service, `CHECKOUT_POLICY_READER` to the owner's restricted
+runtime-reader AWS profile, and `CHECKOUT_POLICY_BYTES` to an unused private
+file path. From the named package at the reviewed revision, compare the
+selected policy bytes with the bounded object read.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  temporary=$(mktemp -d -- "$CHECKOUT_REVIEW_DIR/.checkout-policy.XXXXXXXX")
+  trap 'rm -rf -- "$temporary"' EXIT
+
+  GIT_ALLOW_PROTOCOL= GIT_NO_REPLACE_OBJECTS=1 git -C "$K8S_ROOT" show \
+    8678185529e58226663d6d253b19c9423fed6e4e:bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json \
+    > "$temporary/reviewed.json"
+  printf '%s  %s\n' e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1 \
+    "$temporary/reviewed.json" | sha256sum --check --status
+  content_range=$(AWS_MAX_ATTEMPTS=1 timeout --kill-after=5s 30s aws \
+    --profile "$CHECKOUT_POLICY_READER" --endpoint-url "$CHECKOUT_STORE_ENDPOINT" \
+    --no-cli-pager --cli-connect-timeout 5 --cli-read-timeout 10 s3api get-object \
+    --bucket perfeng-artifacts --key policies/checkout-api/1.0.0/performance-policy.json \
+    --range bytes=0-498 --query ContentRange --output text "$temporary/observed.json")
+  test "$content_range" = 'bytes 0-497/498'
+  cmp -s -- "$temporary/reviewed.json" "$temporary/observed.json"
+  ln -T -- "$temporary/observed.json" "$CHECKOUT_POLICY_BYTES"
+)
+```
+
+Stop on an unavailable object, missing range, or mismatched bytes. If the
+Storage owner separately authorizes initial publication, use the same named
+package bytes and a create-only conditional write. Repeat the restricted read
+after publication and preserve its observed bytes for verification.
 
 Set `CHECKOUT_POLICY_RECEIPT` to the storage owner's verified read receipt
 with the common binding fields and the following values.

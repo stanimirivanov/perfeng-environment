@@ -54,7 +54,15 @@ def owner_record(
     return value, digest
 
 
-def postgres_tls(path: Path | None, identity: dict, owner: str, observed: dict, ca: dict) -> str:
+def postgres_tls(
+    path: Path | None,
+    identity: dict,
+    owner: str,
+    observed: dict,
+    ca: dict,
+    *,
+    journal_head: str | None = None,
+) -> str:
     fields = (
         identity
         | ca
@@ -67,6 +75,8 @@ def postgres_tls(path: Path | None, identity: dict, owner: str, observed: dict, 
             "datastore": observed,
         }
     )
+    if journal_head is not None:
+        fields["journalSha256"] = journal_head
     value, receipt_digest = owner_record(
         path, "PostgreSQL TLS evidence", fields, {"protocol", "serverCertificateSha256"}
     )

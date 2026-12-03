@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import unittest
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -58,11 +59,32 @@ def resource(kind, name, revision="v1", namespace="perf-platform", **fields):
     }
 
 
+def application_status(spec):
+    comparison = {"destination": deepcopy(spec["destination"])}
+    if "sources" in spec:
+        comparison.update(sources=deepcopy(spec["sources"]), source={"repoURL": ""})
+        pins = {"revisions": [part["targetRevision"] for part in spec["sources"]]}
+    else:
+        comparison["source"] = deepcopy(spec["source"])
+        pins = {"revision": spec["source"]["targetRevision"]}
+    return {
+        "sync": pins | {"status": "Synced", "comparedTo": comparison},
+        "health": {"status": "Healthy"},
+        "operationState": {
+            "phase": "Succeeded",
+            "operation": {"sync": {}},
+            "startedAt": "2026-01-01T10:00:00Z",
+            "finishedAt": "2026-01-01T10:00:30Z",
+            "syncResult": deepcopy(pins),
+        },
+    }
+
+
 def foundations(env, responses):
     from scripts.gitops import checkout_root_application
 
     root = checkout_root_application(ROOT, env["ENV_REVISION"], named_checkout=True)
-    root["status"] = {"sync": {"status": "Synced", "revision": env["ENV_REVISION"]}}
+    root["status"] = application_status(root["spec"])
     root["metadata"]["uid"] = uid("Application/root")
     responses[f"{APPS}/perfeng-checkout-439-root"] = (200, root)
     approved = {}
@@ -75,13 +97,7 @@ def foundations(env, responses):
                 f"perfeng-checkout-439-root:argoproj.io/Application:argocd/{app_name}"
             )
         }
-        spec = app["spec"]
-        sync = (
-            {"revisions": [part["targetRevision"] for part in spec["sources"]]}
-            if "sources" in spec
-            else {"revision": spec["source"]["targetRevision"]}
-        )
-        app["status"] = {"sync": sync | {"status": "Synced"}, "health": {"status": "Healthy"}}
+        app["status"] = application_status(app["spec"])
         responses[f"{APPS}/{app_name}"] = (200, app)
         labels = {"app.kubernetes.io/instance": name, "app.kubernetes.io/name": name}
         claim_name = f"data-{name}-0"
@@ -268,11 +284,43 @@ class NamedPreparationBookTests(unittest.TestCase):
             handoff = private / "preparation"
             handoff.mkdir(mode=0o700)
             (handoff / "journal").mkdir(mode=0o700)
+            tools = private / "tools"
+            tools.mkdir()
+            docker = tools / "docker"
+            docker.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                "  'context inspect --format {{json .Endpoints.docker.Host}}')\n"
+                '    printf \'"%s"\\n\' "$FIXTURE_DOCKER_ENDPOINT" ;;\n'
+                "  'info --format {{.ID}}') printf '%s\\n' \"$FIXTURE_DOCKER_DAEMON\" ;;\n"
+                "  *) exit 2 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            kind = tools / "kind"
+            kind.write_text(
+                "#!/bin/sh\n"
+                "[ \"$*\" = 'get kubeconfig --name perfeng-checkout-439' ] || exit 2\n"
+                '/bin/cat "$FIXTURE_KIND_KUBECONFIG"\n',
+                encoding="utf-8",
+            )
+            docker.chmod(0o700)
+            kind.chmod(0o700)
+            kind_config = private / "kind.json"
+            config = json.loads(Path(env["CHECKOUT_KUBECONFIG"]).read_bytes())
+            config.pop("users")
+            write_json(kind_config, config)
             env |= {
                 "CHECKOUT_HANDOFF": str(handoff),
                 "CHECKOUT_INSTALLER": "first-installer",
                 "CHECKOUT_PRIOR_CHECKPOINT": env["CHECKOUT_FIRST_CHECKPOINT"],
                 "CHECKOUT_PREPARATION_CHECKPOINT": str(handoff / "complete.json"),
+                "PATH": os.pathsep.join((str(tools), os.environ["PATH"])),
+                "DOCKER_HOST": "",
+                "DOCKER_CONTEXT": "",
+                "FIXTURE_DOCKER_ENDPOINT": "unix:///fixture-docker.sock",
+                "FIXTURE_DOCKER_DAEMON": "fixture-private-daemon",
+                "FIXTURE_KIND_KUBECONFIG": str(kind_config),
             }
             datastores = foundations(env, responses)
 
@@ -352,6 +400,64 @@ class NamedPreparationBookTests(unittest.TestCase):
             self.assertEqual(requests[-1].path, POSTGRES_CLAIM)
             self.assertEqual({request.method for request in requests}, {"GET"})
 
+    def test_refuses_stale_or_ambiguous_foundation_comparisons(self):
+        with self.fixture() as (_, env, requests, responses):
+            app_path = f"{APPS}/perfeng-checkout-439-postgres"
+            original = responses[app_path][1]
+            changes = {
+                "source": lambda app: app["status"]["sync"]["comparedTo"]["sources"][0].update(
+                    path="charts/unreviewed"
+                ),
+                "destination": lambda app: app["status"]["sync"]["comparedTo"][
+                    "destination"
+                ].update(namespace="another-namespace"),
+                "ambiguous revision": lambda app: app["status"]["sync"].update(revision="0" * 40),
+                "queued": lambda app: app.update(operation={"sync": {}}),
+                "running": lambda app: app["status"]["operationState"].update(phase="Running"),
+                "failed": lambda app: app["status"]["operationState"].update(phase="Failed"),
+                "incomplete": lambda app: app["status"]["operationState"].pop("finishedAt"),
+                "error": lambda app: app["status"].update(
+                    conditions=[{"type": "ComparisonError", "message": "fixture"}]
+                ),
+            }
+            for name, change in changes.items():
+                with self.subTest(name=name):
+                    app = deepcopy(original)
+                    change(app)
+                    responses[app_path] = (200, app)
+                    requests.clear()
+                    refused = run_bash(preparation_command("verify"), ROOT, **env)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(
+                        "Argo CD Application perfeng-checkout-439-postgres", refused.stderr
+                    )
+                    self.assertEqual(requests[-1].path, app_path)
+
+    def test_refuses_garbage_collection_owners_on_retained_datastore_resources(self):
+        with self.fixture() as (_, env, requests, responses):
+            for kind, path in (
+                ("StatefulSet", f"{SETS}/postgres"),
+                ("PVC", POSTGRES_CLAIM),
+                ("PV", "/api/v1/persistentvolumes/pv-postgres"),
+            ):
+                with self.subTest(kind=kind):
+                    metadata = responses[path][1]["metadata"]
+                    metadata["ownerReferences"] = [
+                        {
+                            "apiVersion": "apps/v1",
+                            "kind": "StatefulSet",
+                            "name": "postgres",
+                            "uid": uid("StatefulSet/postgres"),
+                            "controller": False,
+                        }
+                    ]
+                    requests.clear()
+                    refused = run_bash(preparation_command("verify"), ROOT, **env)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(f"approved postgres {kind}", refused.stderr)
+                    self.assertEqual(requests[-1].path, path)
+                    del metadata["ownerReferences"]
+
     def prepare_review(self, private, env, responses):
         if not shutil.which("kubectl"):
             message = "requires the pinned named checkout kubectl"
@@ -408,6 +514,91 @@ class NamedPreparationBookTests(unittest.TestCase):
             self.assertEqual(job["jobUID"], acknowledgement["jobUID"])
             self.assertEqual({request.method for request in requests}, {"GET"})
 
+    def test_submit_checks_local_docker_and_named_kind_before_recording_attempt(self):
+        with self.fixture() as (private, env, requests, responses):
+            self.prepare_review(private, env, responses)
+            config = json.loads(Path(env["FIXTURE_KIND_KUBECONFIG"]).read_bytes())
+            wrong_target = private / "wrong-kind-endpoint.json"
+            changed = deepcopy(config)
+            changed["clusters"][0]["cluster"]["server"] = "https://127.0.0.1:1"
+            write_json(wrong_target, changed)
+            wrong_ca = private / "wrong-kind-ca.json"
+            changed = deepcopy(config)
+            changed["clusters"][0]["cluster"]["certificate-authority-data"] = "Zm9yZWlnbg=="
+            write_json(wrong_ca, changed)
+            invalid = (
+                ({"FIXTURE_DOCKER_ENDPOINT": "tcp://127.0.0.1:2376"}, "local Docker"),
+                ({"FIXTURE_DOCKER_DAEMON": "foreign-daemon"}, "approved Docker daemon"),
+                ({"FIXTURE_KIND_KUBECONFIG": str(wrong_target)}, "named kind"),
+                ({"FIXTURE_KIND_KUBECONFIG": str(wrong_ca)}, "named kind"),
+            )
+            for variables, error in invalid:
+                with self.subTest(variables=variables):
+                    requests.clear()
+                    refused = run_bash(preparation_command("submit"), ROOT, **(env | variables))
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(error, refused.stderr)
+                    self.assertTrue(all(request.method == "GET" for request in requests))
+                    self.assertEqual(
+                        list((Path(env["CHECKOUT_HANDOFF"]) / "journal").iterdir()), []
+                    )
+            self.assertEqual(self.execute("verify", env | invalid[0][0])["nextStep"], "bucket")
+
+    def test_missing_kubectl_does_not_record_an_attempt(self):
+        with self.fixture() as (private, env, requests, responses):
+            self.prepare_review(private, env, responses)
+            tools = private / "tools"
+            for name in ("bash", "git", "uv"):
+                executable = shutil.which(name)
+                self.assertIsNotNone(executable)
+                (tools / name).symlink_to(executable)
+            refused = run_bash(preparation_command("submit"), ROOT, **(env | {"PATH": str(tools)}))
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("requires kubectl on PATH", refused.stderr)
+            self.assertTrue(all(request.method == "GET" for request in requests))
+            self.assertEqual(list((Path(env["CHECKOUT_HANDOFF"]) / "journal").iterdir()), [])
+
+    def test_preview_refuses_inexact_attempt_inputs(self):
+        with self.fixture() as (private, env, requests, responses):
+            self.prepare_review(private, env, responses)
+            self.execute("submit", env)
+            journal = Path(env["CHECKOUT_HANDOFF"]) / "journal"
+            intent, acknowledgement = sorted(journal.iterdir())
+            valid_attempt = json.loads(intent.read_bytes())
+            requests.clear()
+            acknowledgement.unlink()
+            for changes in ({}, valid_attempt["data"]["inputs"] | {"caSha256": "0" * 64}):
+                with self.subTest(inputs=changes):
+                    tampered = deepcopy(valid_attempt)
+                    tampered["data"]["inputs"] = changes
+                    write_json(intent, tampered)
+                    refused = run_bash(preparation_command("verify", preview=True), ROOT, **env)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn("recorded bucket inputs", refused.stderr)
+            self.assertEqual(requests, [])
+
+    def test_preview_refuses_invalid_verified_image_or_result_for_the_reviewed_step(self):
+        with self.fixture() as (private, env, requests, responses):
+            self.prepare_review(private, env, responses)
+            self.execute("submit", env)
+            self.execute("verify", env)
+            verified = Path(env["CHECKOUT_HANDOFF"]) / "journal" / "record-0003.json"
+            good = json.loads(verified.read_bytes())
+            [container] = good["data"]["images"]
+            requests.clear()
+            for change in (
+                {"images": [good["data"]["images"]]},
+                {"images": {container: "sha256:" + "0" * 64}},
+                {"result": {container: False}},
+                {"result": {container: "A stale result"}},
+            ):
+                with self.subTest(change=change):
+                    write_json(verified, good | {"data": good["data"] | change})
+                    refused = run_bash(preparation_command("verify", preview=True), ROOT, **env)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn("recorded bucket", refused.stderr)
+            self.assertEqual(requests, [])
+
     def test_job_accepted_with_acknowledgement_lost_requires_exact_owner_resolution(self):
         with self.fixture(uncertain_create=True) as (private, env, requests, responses):
             self.prepare_review(private, env, responses)
@@ -433,6 +624,29 @@ class NamedPreparationBookTests(unittest.TestCase):
                 blocked = run_bash(preparation_command(action), ROOT, **env)
                 self.assertNotEqual(blocked.returncode, 0)
                 self.assertIn("requires the owner to resolve", blocked.stderr)
+
+            transfer_path = private / "transfer.json"
+            env["CHECKOUT_OWNER_DECISION"] = str(transfer_path)
+            write_json(
+                transfer_path,
+                approval_fields(pending)
+                | {
+                    "owner": "operations-owner",
+                    "journalSha256": pending["journalSha256"],
+                    "decision": "transfer",
+                    "activeInstaller": "first-installer",
+                    "incomingInstaller": "incoming-installer",
+                },
+            )
+            transferred = self.execute("transfer", env)
+            self.assertEqual(transferred["awaitingJob"], attempt | {"jobUID": None})
+            self.assertNotEqual(transferred["journalSha256"], pending["journalSha256"])
+            env["CHECKOUT_INSTALLER"] = transferred["activeInstaller"]
+            env.pop("CHECKOUT_OWNER_DECISION")
+            blocked = run_bash(preparation_command("submit"), ROOT, **env)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("requires the owner to resolve", blocked.stderr)
+
             actual_uid = str(uuid5(NAMESPACE_URL, f"{PLATFORM_JOBS}/{attempt['jobName']}"))
             owner_path = private / "decision.json"
             env["CHECKOUT_OWNER_DECISION"] = str(owner_path)
@@ -441,7 +655,7 @@ class NamedPreparationBookTests(unittest.TestCase):
                 | attempt
                 | {
                     "owner": "storage-owner",
-                    "journalSha256": pending["journalSha256"],
+                    "journalSha256": transferred["journalSha256"],
                     "decision": "confirm-job",
                     "jobUID": uid("wrong-job"),
                 }
@@ -460,18 +674,42 @@ class NamedPreparationBookTests(unittest.TestCase):
             self.assertEqual(journal.read_bytes(), raw)
 
     def test_failed_pending_write_sends_zero_job_creates(self):
-        with self.fixture() as (private, env, requests, responses):
+        journal = None
+
+        def prevent_write(request):
+            if journal is not None and request.path == POSTGRES_CLAIM:
+                journal.rmdir()
+                journal.touch(exist_ok=False)
+
+        with self.fixture(before_get=prevent_write) as (private, env, requests, responses):
             self.prepare_review(private, env, responses)
             journal = Path(env["CHECKOUT_HANDOFF"]) / "journal"
-            journal.chmod(0o500)
-            try:
-                refused = run_bash(preparation_command("submit"), ROOT, **env)
-            finally:
-                journal.chmod(0o700)
+            refused = run_bash(preparation_command("submit"), ROOT, **env)
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("Cannot save private preparation record", refused.stderr)
             self.assertEqual({request.method for request in requests}, {"GET"})
-            self.assertEqual(list(journal.iterdir()), [])
+            self.assertTrue(journal.is_file())
+
+    def test_second_command_refuses_handoff_while_preflight_holds_lock(self):
+        contenders = []
+        preflight_env = None
+
+        def try_preview(request):
+            if preflight_env is not None and request.path == POSTGRES_CLAIM:
+                contenders.append(
+                    run_bash(preparation_command("verify", preview=True), ROOT, **preflight_env)
+                )
+
+        with self.fixture(before_get=try_preview) as (_, env, requests, _):
+            preflight_env = env
+            self.assertEqual(self.execute("verify", env)["nextStep"], "bucket")
+            [blocked] = contenders
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn(
+                "Another command is using the private preparation handoff", blocked.stderr
+            )
+            self.assertEqual({request.method for request in requests}, {"GET"})
+            self.assertEqual(self.execute("verify", env, preview=True)["nextStep"], "bucket")
 
     def test_owner_confirms_no_effects_before_an_explicit_new_attempt(self):
         with self.fixture() as (private, env, requests, responses):
@@ -482,7 +720,7 @@ class NamedPreparationBookTests(unittest.TestCase):
             first = run_bash(
                 preparation_command("submit"),
                 ROOT,
-                **(env | {"PATH": os.pathsep.join((str(private), os.environ["PATH"]))}),
+                **(env | {"PATH": os.pathsep.join((str(private), env["PATH"]))}),
             )
             self.assertNotEqual(first.returncode, 0)
             self.assertIn("no verified create acknowledgement", first.stderr)
@@ -599,7 +837,42 @@ class NamedPreparationBookTests(unittest.TestCase):
                 ],
                 timeout=10,
             )
-            policy_path.write_bytes(policy)
+            source = private / "fixture-policy.json"
+            source.write_bytes(policy)
+            aws = private / "tools" / "aws"
+            aws.write_text(
+                "#!/bin/sh\n"
+                "set -eu\n"
+                "for output do :; done\n"
+                '[ "$*" = "--profile reader --endpoint-url http://fixture.invalid '
+                "--no-cli-pager --cli-connect-timeout 5 --cli-read-timeout 10 s3api get-object "
+                "--bucket perfeng-artifacts --key policies/checkout-api/1.0.0/performance-policy.json "
+                '--range bytes=0-498 --query ContentRange --output text $output" ]\n'
+                '/bin/cp "$FIXTURE_S3_POLICY" "$output"\n'
+                "printf '%s\\n' \"$FIXTURE_S3_RANGE\"\n",
+                encoding="utf-8",
+            )
+            aws.chmod(0o700)
+            [read_policy] = [
+                block
+                for block in book_blocks("bash")
+                if '--profile "$CHECKOUT_POLICY_READER"' in block
+            ]
+            env |= {
+                "CHECKOUT_POLICY_BYTES": str(policy_path),
+                "CHECKOUT_STORE_ENDPOINT": "http://fixture.invalid",
+                "CHECKOUT_POLICY_READER": "reader",
+                "FIXTURE_S3_POLICY": str(source),
+                "FIXTURE_S3_RANGE": "bytes 0-497/498",
+            }
+            wrong_range = run_bash(
+                read_policy, ROOT, **(env | {"FIXTURE_S3_RANGE": "bytes 0-497/499"})
+            )
+            self.assertNotEqual(wrong_range.returncode, 0)
+            self.assertFalse(policy_path.exists())
+            read = run_bash(read_policy, ROOT, **env)
+            self.assertEqual(read.returncode, 0, read.stderr)
+            self.assertEqual(policy_path.read_bytes(), policy)
             policy_receipt_path = private / "policy-receipt.json"
             write_json(
                 policy_receipt_path,
@@ -617,7 +890,6 @@ class NamedPreparationBookTests(unittest.TestCase):
                 },
             )
             env |= {
-                "CHECKOUT_POLICY_BYTES": str(policy_path),
                 "CHECKOUT_POLICY_RECEIPT": str(policy_receipt_path),
             }
             for step in STEPS[1:]:
@@ -650,6 +922,24 @@ class NamedPreparationBookTests(unittest.TestCase):
                 self.execute("submit", env)
                 if step == "migration":
                     absent_path.unlink()
+                    journal = Path(env["CHECKOUT_HANDOFF"]) / "journal"
+                    intent, acknowledgement = sorted(journal.iterdir())[-2:]
+                    saved = private / "migration-acknowledgement.json"
+                    acknowledgement.rename(saved)
+                    original = intent.read_bytes()
+                    try:
+                        for field in ("tlsReceiptSha256", "schemaAbsenceSha256"):
+                            tampered = json.loads(original)
+                            del tampered["data"]["inputs"][field]
+                            write_json(intent, tampered)
+                            refused = run_bash(
+                                preparation_command("verify", preview=True), ROOT, **env
+                            )
+                            self.assertNotEqual(refused.returncode, 0)
+                            self.assertIn("recorded migration inputs", refused.stderr)
+                    finally:
+                        intent.write_bytes(original)
+                        saved.rename(acknowledgement)
                 if step != "execution-registry":
                     progress = self.execute("verify", env)
 
@@ -657,13 +947,31 @@ class NamedPreparationBookTests(unittest.TestCase):
             self.assertEqual(len(requested), 7)
             requests.clear()
             checkpoint = Path(env["CHECKOUT_PREPARATION_CHECKPOINT"])
-            write_json(tls_path, receipt | {"caSha256": "0" * 64})
+            previous_head = progress["journalSha256"]
+            prepared = self.execute("verify", env | {"CHECKOUT_PREPARATION_CHECKPOINT": ""})
+            self.assertEqual(prepared["status"], "verified-progress")
+            self.assertEqual(prepared["lastVerifiedStep"], "execution-registry")
+            self.assertIsNone(prepared["nextStep"])
+            self.assertFalse(checkpoint.exists())
+
+            old_tls = run_bash(preparation_command("verify"), ROOT, **env)
+            self.assertNotEqual(old_tls.returncode, 0)
+            self.assertIn("PostgreSQL TLS evidence", old_tls.stderr)
+            self.assertFalse(checkpoint.exists())
+            write_json(tls_path, receipt | {"journalSha256": previous_head})
+            stale = run_bash(preparation_command("verify"), ROOT, **env)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("PostgreSQL TLS evidence does not match", stale.stderr)
+            self.assertFalse(checkpoint.exists())
+
+            latest = receipt | {"journalSha256": prepared["journalSha256"]}
+            write_json(tls_path, latest | {"caSha256": "0" * 64})
             bad_tls = run_bash(preparation_command("verify"), ROOT, **env)
             self.assertNotEqual(bad_tls.returncode, 0)
             self.assertIn("PostgreSQL TLS evidence does not match", bad_tls.stderr)
             self.assertFalse(checkpoint.exists())
 
-            write_json(tls_path, receipt)
+            write_json(tls_path, latest)
             policy_path.write_bytes(policy[:-1] + b"X")
             bad_policy = run_bash(preparation_command("verify"), ROOT, **env)
             self.assertNotEqual(bad_policy.returncode, 0)

@@ -24,7 +24,7 @@ CREATED = JOB | {"metadata": METADATA | {"uid": "d50eb3b9-7ab6-4b56-8f33-b3dbcf6
 class NamedInstallCreateTests(unittest.TestCase):
     def setUp(self):
         try:
-            pinned_kubectl()
+            self.kubectl = pinned_kubectl()
         except ValueError as error:
             if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
                 self.fail(str(error))
@@ -33,7 +33,7 @@ class NamedInstallCreateTests(unittest.TestCase):
         self.api.create_job.return_value = json.dumps(CREATED).encode()
 
     def test_native_client_submits_the_exact_reviewed_job_once(self):
-        self.assertEqual(create_job(self.api, MANIFEST), CREATED)
+        self.assertEqual(create_job(self.api, MANIFEST, kubectl=self.kubectl), CREATED)
         self.api.create_job.assert_called_once_with("perf-platform", MANIFEST)
 
     def test_broker_refuses_other_bodies_and_a_second_request(self):
@@ -59,11 +59,11 @@ class NamedInstallCreateTests(unittest.TestCase):
                     connection.close()
 
         with patch("scripts.named_install_create.subprocess.run", side_effect=replay):
-            self.assertEqual(create_job(self.api, MANIFEST), CREATED)
+            self.assertEqual(create_job(self.api, MANIFEST, kubectl=self.kubectl), CREATED)
         self.api.create_job.assert_called_once_with("perf-platform", MANIFEST)
 
     def test_refused_upstream_create_cannot_yield_an_acknowledgement(self):
         self.api.create_job.side_effect = ValueError("fixture result lost")
         with self.assertRaisesRegex(ValueError, "preserve the pending attempt"):
-            create_job(self.api, MANIFEST)
+            create_job(self.api, MANIFEST, kubectl=self.kubectl)
         self.api.create_job.assert_called_once_with("perf-platform", MANIFEST)
