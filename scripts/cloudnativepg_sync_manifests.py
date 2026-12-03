@@ -142,6 +142,8 @@ def admission_policies(app_spec: dict[str, Any]) -> list[dict[str, Any]]:
     ]
     rules = {
         "matchPolicy": "Equivalent",
+        "namespaceSelector": {},
+        "objectSelector": {},
         "resourceRules": [
             {
                 "apiGroups": ["argoproj.io"],

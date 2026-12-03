@@ -358,7 +358,7 @@ definition = "sha256:34e4f580e976eeefe05581f45497f05d9a38ade8db7cc744eb4bed7ca80
 id = "script:scripts/cloudnativepg_sync.py"
 owner = "Environment GitOps"
 purpose = "Render the checkout and submit or reconcile one exact Foundation-approved full sync."
-definition = "sha256:7e76d3045364736c48cdd0ee947f11b73b676fadef5f09760c97c06bdbecf07f"
+definition = "sha256:0236299820b82c8d89ac6e4a810d8f4b65418f0e5a6df3da557765fb5c77f99e"
 
 
 [[routes]]
@@ -690,7 +690,7 @@ definition = "sha256:a5d1b6ffe5f5d612980f658aedeedea08ee6a0fc6d97d036ed80aeda1ee
 id = "script:tests/integration/cloudnativepg_checkout_kind.py"
 owner = "Environment GitOps"
 purpose = "Observe live checkout wave order and compare retained database, storage and workload identities."
-definition = "sha256:f4f59776b06bb94b0f3e7446ab213ac21e50c67519618e787ba9801425d341c3"
+definition = "sha256:b0690888f4de804597807b37cb1b563dc2dbc466ea0bfad031e1f73e810bd200"
 
 
 [[routes]]
