@@ -524,6 +524,12 @@ purpose = "Preview or explicitly collect read-only local Kubernetes benchmark qu
 definition = "sha256:928ee2aaf1e58bbd503a6dac20e9a0b0425e8f2bb3688a607f7efeb63404595c"
 
 [[routes]]
+id = "script:scripts/named_install.py"
+owner = "Environment operations"
+purpose = "Preview and verify the named install substrate with an approved binding and read-only resume checks."
+definition = "sha256:0e3592674b237b26a5fbdddfbf09b85623507ea82132aea3938874a63b457e79"
+
+[[routes]]
 id = "script:scripts/native_connectivity.py"
 owner = "Native connectivity"
 purpose = "Operate the loopback-only Linux gateway without changing cluster workloads."
