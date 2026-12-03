@@ -165,6 +165,7 @@ class ControlPlaneReleaseTests(unittest.TestCase):
                 "ref": lock.deployment_revision,
                 "path": "perfeng-k8s",
                 "persist-credentials": False,
+                "fetch-depth": 0,
             },
         )
         self.assertEqual(
