@@ -9,6 +9,7 @@ import re
 import ssl
 import stat
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,6 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
 from scripts import cluster, storage_access
 from scripts.cloudnativepg_checkout import HOST, TRUST
@@ -552,10 +552,18 @@ def complete(value: dict[str, Any]) -> bool:
 def verify_certificate(data: dict[str, bytes], ca: bytes, host: str) -> None:
     """Verify the exact serving DNS name, trust chain and matching private key."""
     try:
+        require(
+            re.fullmatch(
+                rb"(?:\s*-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+"
+                rb"-----END CERTIFICATE-----\s*)+",
+                ca,
+            ),
+            "CA bundle must hold only public certificates",
+        )
         leaf, *chain = x509.load_pem_x509_certificates(data["tls.crt"])
+        names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        require(host in names.value.get_values_for_type(x509.DNSName), "Serving DNS SAN differs")
         private = serialization.load_pem_private_key(data["tls.key"], password=None)
-        verifier = PolicyBuilder().store(Store(x509.load_pem_x509_certificates(ca)))
-        verifier.build_server_verifier(x509.DNSName(host)).verify(leaf, chain)
         encoding = serialization.Encoding.DER
         public_format = serialization.PublicFormat.SubjectPublicKeyInfo
         require(
@@ -563,7 +571,36 @@ def verify_certificate(data: dict[str, bytes], ca: bytes, host: str) -> None:
             == private.public_key().public_bytes(encoding, public_format),
             "Serving key does not match the reviewed certificate",
         )
-    except (ValueError, VerificationError, TypeError):
+        # OpenSSL applies the same server-chain checks as libpq without extra
+        # certificate-profile requirements. Only public material goes on disk.
+        with tempfile.TemporaryDirectory(prefix="perfeng-checkout-tls-") as directory:
+            trust, cert, intermediates = (
+                Path(directory) / filename for filename in ("ca.pem", "leaf.pem", "chain.pem")
+            )
+            trust.write_bytes(ca)
+            cert.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+            options = []
+            if chain:
+                intermediates.write_bytes(
+                    b"".join(item.public_bytes(serialization.Encoding.PEM) for item in chain)
+                )
+                options = ["-untrusted", str(intermediates)]
+            run(
+                [
+                    "openssl",
+                    "verify",
+                    "-purpose",
+                    "sslserver",
+                    "-verify_hostname",
+                    host,
+                    "-CAfile",
+                    str(trust),
+                    *options,
+                    str(cert),
+                ],
+                label="Staged serving TLS verification",
+            )
+    except (ValueError, x509.ExtensionNotFound, TypeError):
         raise ValueError(f"Staged serving TLS is invalid for {host}") from None
 
 
