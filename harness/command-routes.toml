@@ -248,6 +248,12 @@ purpose = "Provision and verify the named Keycloak database and scoped login thr
 definition = "sha256:6f2a4685329ecfbd3fd6e78fe70cbb9fdcf56865d3eeebc9953ea9df559f670b"
 
 [[routes]]
+id = "script:gitops/environments/cloudnativepg-checkout/preparation/prepare.sh"
+owner = "Control-plane operations"
+purpose = "Run guarded CloudNativePG checkout preparation and read-only repeat stages over verified TLS."
+definition = "sha256:8e99e07b6668359412d63f10c7f2457ff80a6955e50c7b305599f2149e0d2e23"
+
+[[routes]]
 id = "script:gitops/release-workflows/scripts/bucket.sh"
 owner = "Release GitOps"
 purpose = "Prepare the selected evidence bucket through the versioned external-state Job."
@@ -636,6 +642,12 @@ id = "script:tests/integration/argus-perfeng/shadow.py"
 owner = "Joint Argus integration"
 purpose = "Emit a bounded advisory receipt without uploading private fixture files."
 definition = "sha256:f01c80bb5f05c4a1988a1ec45fd8488e7ffb6168bac0b009e301501eb18ee714"
+
+[[routes]]
+id = "script:tests/integration/cloudnativepg_checkout_database.py"
+owner = "Environment GitOps"
+purpose = "Resolve pinned candidate images and qualify restricted provisioning on isolated PostgreSQL with synthetic inputs."
+definition = "sha256:c522f68dc02f1c985fd22ba4ac0f1062a58f9b9e414862497e59c0aa41a06b7e"
 
 [[routes]]
 id = "script:tests/integration/named_checkout_database.py"
