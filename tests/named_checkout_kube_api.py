@@ -20,6 +20,8 @@ JOB_LOG_RESULTS = {
     "bucket": "Artifact bucket exists and is accessible",
     "keycloak-database": "Keycloak database owner and application login verified with TLSv1.3.",
     "database-roles": "Control Plane database roles and logins verified with TLS.",
+    "schema-qualification": "Named checkout schema-qualification verified with TLS.",
+    "runtime-grants": "Named checkout runtime-grants verified with TLS.",
 }
 
 
