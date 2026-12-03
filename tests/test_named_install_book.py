@@ -14,8 +14,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from tests.named_checkout_book import LOCK, ROOT, book_blocks, git, run_bash
-from tests.named_checkout_kube_api import NAMESPACE, UID, kubernetes_api
-from tests.test_named_checkout_book import pinned_kubectl
+from tests.named_checkout_kube_api import NAMESPACE, UID, FixtureResponses, kubernetes_api
 
 REGISTRATION = "perfeng/checkout-439"
 CLUSTER = "perfeng-checkout-439"
@@ -26,8 +25,9 @@ PACKAGING = "8678185529e58226663d6d253b19c9423fed6e4e"
 PROVENANCE = "4bea55410b473524f842d55ba3944c484a935f39"
 FINGERPRINT = "a5fb296614ad57a19598edbbae0c8754d69d1094ca89f1d1ffa46cf6d6ee585d"
 LOCK_SHA = "3d794dfc4a23a64b03a3cb07b7de1025b70bafa70f53e62a56f2a7694c866a69"
+REPO_SERVER_DEPLOYMENT_UID = "7915d032-4155-4db4-bf8a-12dd56f3b5f8"
 REPO_SERVER = {
-    "deploymentUID": "7915d032-4155-4db4-bf8a-12dd56f3b5f8",
+    "deploymentUID": REPO_SERVER_DEPLOYMENT_UID,
     "deploymentGeneration": 1,
     "podUID": "40dee58b-cfbd-4674-89bb-66db69754fa9",
     "containerID": f"containerd://{'a' * 64}",
@@ -42,15 +42,17 @@ ARGO_NAMESPACE = "/api/v1/namespaces/argocd"
 ARGO_DEPLOYMENTS = "/apis/apps/v1/namespaces/argocd/deployments"
 ARGO_STATEFULSET = "/apis/apps/v1/namespaces/argocd/statefulsets/argocd-application-controller"
 ARGO_PODS = f"{ARGO_NAMESPACE}/pods"
+REPO_PODS = (ARGO_PODS, "app.kubernetes.io/name=argocd-repo-server")
 REPO_REPLICA_SET = "argocd-repo-server-1234567"
 REPO_REPLICA_PATH = f"/apis/apps/v1/namespaces/argocd/replicasets/{REPO_REPLICA_SET}"
+FIXTURE_TOKEN = "fixture-private-token"
 
 
 def kube_object(kind: str, name: str, **fields) -> dict:
     return {"apiVersion": "v1", "kind": kind, "metadata": {"name": name}, **fields}
 
 
-def substrate_responses() -> dict[str, tuple[int, dict | str | None]]:
+def substrate_responses() -> FixtureResponses:
     ready = [{"type": "Ready", "status": "True"}]
     nodes = []
     for suffix, role, workload in (
@@ -89,7 +91,7 @@ def substrate_responses() -> dict[str, tuple[int, dict | str | None]]:
         "app.kubernetes.io/part-of": "kubernetes-substrate",
         "infra.k8s-infrastructure.io/owner": "registered-kind-argocd",
     }
-    responses = {
+    responses: FixtureResponses = {
         "/readyz": (200, "ok"),
         NODES: (200, {"apiVersion": "v1", "kind": "NodeList", "items": nodes}),
         ARGO_NAMESPACE: (200, argocd),
@@ -137,7 +139,7 @@ def substrate_responses() -> dict[str, tuple[int, dict | str | None]]:
     replica["metadata"].update(
         namespace="argocd",
         uid=replica_uid,
-        ownerReferences=[owner("Deployment", "argocd-repo-server", REPO_SERVER["deploymentUID"])],
+        ownerReferences=[owner("Deployment", "argocd-repo-server", REPO_SERVER_DEPLOYMENT_UID)],
     )
     pod = kube_object(
         "Pod",
@@ -157,10 +159,15 @@ def substrate_responses() -> dict[str, tuple[int, dict | str | None]]:
     pod["metadata"].update(
         namespace="argocd",
         uid=REPO_SERVER["podUID"],
+        labels={"app.kubernetes.io/name": "argocd-repo-server"},
         ownerReferences=[owner("ReplicaSet", REPO_REPLICA_SET, replica_uid)],
     )
     responses[REPO_REPLICA_PATH] = (200, replica)
-    responses[ARGO_PODS] = (200, {"apiVersion": "v1", "kind": "PodList", "items": [pod]})
+    unrelated = kube_object("Pod", "argocd-server-fixture")
+    unrelated["metadata"]["labels"] = {"app.kubernetes.io/name": "argocd-server"}
+    pod_list = {"apiVersion": "v1", "kind": "PodList", "items": [pod]}
+    responses[REPO_PODS] = (200, pod_list)
+    responses[ARGO_PODS] = (200, pod_list | {"items": [pod, unrelated]})
     return responses
 
 
@@ -266,19 +273,15 @@ def approved_inputs(private: Path, endpoint: str) -> dict[str, str]:
 
 class NamedInstallBookTests(unittest.TestCase):
     @contextmanager
-    def fixture(self):
-        try:
-            kubectl = pinned_kubectl()
-            if not shutil.which("openssl"):
-                raise ValueError("named install requires OpenSSL for fixture-owned HTTPS")
-        except ValueError as error:
+    def fixture(self, *, redirects: dict[str, str] | None = None, mutual_tls: bool = False):
+        if not shutil.which("openssl"):
+            reason = "named install requires OpenSSL for fixture-owned HTTPS"
             if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
-                self.fail(str(error))
-            self.skipTest(str(error))
+                self.fail(reason)
+            self.skipTest(reason)
         sources = self.pinned_sources()
         with tempfile.TemporaryDirectory() as temporary:
             private = Path(temporary)
-            (private / "kubectl").symlink_to(kubectl)
             cert, key = private / "cert.pem", private / "key.pem"
             subprocess.run(
                 [
@@ -305,33 +308,45 @@ class NamedInstallBookTests(unittest.TestCase):
             )
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(cert, key)
-            responses = substrate_responses()
-            with kubernetes_api(tls=tls, responses=responses) as (endpoint, requests):
-                kubeconfig = private / "dedicated.json"
-                cluster = {
-                    "server": endpoint,
-                    "certificate-authority-data": base64.b64encode(cert.read_bytes()).decode(
-                        "ascii"
-                    ),
+            ca = base64.b64encode(cert.read_bytes()).decode("ascii")
+            user = {"token": FIXTURE_TOKEN}
+            if mutual_tls:
+                tls.load_verify_locations(cafile=cert)
+                tls.verify_mode = ssl.CERT_REQUIRED
+                user = {
+                    "client-certificate-data": ca,
+                    "client-key-data": base64.b64encode(key.read_bytes()).decode("ascii"),
                 }
+            responses = substrate_responses()
+            with kubernetes_api(
+                tls=tls,
+                responses=responses,
+                redirects=redirects,
+                expected_bearer=None if mutual_tls else FIXTURE_TOKEN,
+            ) as (endpoint, requests):
+                kubeconfig = private / "dedicated.json"
                 write_json(
                     kubeconfig,
                     {
                         "apiVersion": "v1",
                         "kind": "Config",
                         "current-context": "ambient",
-                        "clusters": [{"name": CONTEXT, "cluster": cluster}],
+                        "clusters": [
+                            {
+                                "name": CONTEXT,
+                                "cluster": {"server": endpoint, "certificate-authority-data": ca},
+                            }
+                        ],
                         "contexts": [
                             {"name": CONTEXT, "context": {"cluster": CONTEXT, "user": "fixture"}}
                         ],
-                        "users": [{"name": "fixture", "user": {"token": "fixture-private-token"}}],
+                        "users": [{"name": "fixture", "user": user}],
                     },
                 )
                 env = (
                     approved_inputs(private, endpoint)
                     | sources
                     | {
-                        "PATH": os.pathsep.join((str(private), os.environ.get("PATH", os.defpath))),
                         "CHECKOUT_KUBECONFIG": str(kubeconfig),
                         "CHECKOUT_FIRST_CHECKPOINT": str(private / "first.json"),
                     }
@@ -400,6 +415,46 @@ class NamedInstallBookTests(unittest.TestCase):
             self.assertEqual(sorted(private.rglob("*.json")), files)
             self.assertEqual({path: path.read_bytes() for path in files}, before)
 
+    def test_preview_inspects_the_pinned_git_commit_when_a_local_replacement_exists(self):
+        sources = self.pinned_sources()
+        with tempfile.TemporaryDirectory() as temporary:
+            private = Path(temporary)
+            original = Path(sources["K8S_ROOT"])
+            checkout = private / "packaging"
+            git(
+                original,
+                "clone",
+                "--quiet",
+                "--shared",
+                "--no-checkout",
+                str(original),
+                str(checkout),
+            )
+            git(
+                checkout,
+                "remote",
+                "set-url",
+                "origin",
+                git(original, "remote", "get-url", "origin"),
+            )
+            replacement = git(
+                checkout,
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit-tree",
+                git(checkout, "write-tree"),
+                "-m",
+                "Empty fixture replacement",
+            )
+            git(checkout, "replace", PACKAGING, replacement)
+            env = approved_inputs(private, "https://127.0.0.1:12345") | sources
+            env["K8S_ROOT"] = str(checkout)
+            result = run_bash(substrate_command(preview=True), ROOT, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "preview")
+
     def test_book_refuses_wrong_api_endpoint_before_any_cluster_request(self):
         with self.fixture() as (_, env, requests, _):
             path = Path(env["CHECKOUT_KUBECONFIG"])
@@ -412,6 +467,40 @@ class NamedInstallBookTests(unittest.TestCase):
             self.assertNotIn("fixture-private-token", result.stderr)
             self.assertFalse(Path(env["CHECKOUT_FIRST_CHECKPOINT"]).exists())
             self.assertEqual(requests, [])
+
+    def test_book_refuses_redirects_without_a_followup_cluster_request(self):
+        with self.fixture(redirects={NAMESPACE: "/unexpected-redirect-destination"}) as (
+            _,
+            env,
+            requests,
+            _,
+        ):
+            result = run_bash(substrate_command("CHECKOUT_FIRST_CHECKPOINT"), ROOT, **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Cannot read kube-system identity", result.stderr)
+            self.assertNotIn("fixture-private-token", result.stderr)
+            self.assertFalse(Path(env["CHECKOUT_FIRST_CHECKPOINT"]).exists())
+            self.assertEqual([request.path for request in requests], [NAMESPACE])
+
+    def test_book_refuses_an_oversized_kubernetes_response(self):
+        with self.fixture() as (_, env, requests, responses):
+            responses["/readyz"] = (200, "ok" + " " * (1024 * 1024))
+            result = run_bash(substrate_command("CHECKOUT_FIRST_CHECKPOINT"), ROOT, **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "Kubernetes response for Kubernetes API readiness exceeds the size limit",
+                result.stderr,
+            )
+            self.assertFalse(Path(env["CHECKOUT_FIRST_CHECKPOINT"]).exists())
+            self.assertEqual([request.path for request in requests], [NAMESPACE, "/readyz"])
+
+    def test_book_accepts_the_embedded_client_certificate_and_key(self):
+        with self.fixture(mutual_tls=True) as (_, env, requests, _):
+            result = run_bash(substrate_command("CHECKOUT_FIRST_CHECKPOINT"), ROOT, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            checkpoint = json.loads(Path(env["CHECKOUT_FIRST_CHECKPOINT"]).read_bytes())
+            self.assertEqual(checkpoint["status"], "completed")
+            self.assertTrue(requests)
 
     def test_book_saves_the_first_completed_checkpoint_using_only_bounded_target_reads(self):
         with self.fixture() as (_, env, requests, _):
@@ -436,6 +525,8 @@ class NamedInstallBookTests(unittest.TestCase):
             self.assertEqual({request.method for request in requests}, {"GET"})
             self.assertEqual(requests[0].path, NAMESPACE)
             self.assertIn(NODES, [request.path for request in requests])
+            [pod_request] = [request for request in requests if request.path == ARGO_PODS]
+            self.assertEqual(pod_request.query, {"labelSelector": [REPO_PODS[1]]})
             self.assertIn(REPO_REPLICA_PATH, [request.path for request in requests])
             self.assertTrue(all("secret" not in request.path for request in requests))
 
@@ -518,6 +609,7 @@ class NamedInstallBookTests(unittest.TestCase):
             ),
             ("bootstrap", "Infrastructure Argo CD bootstrap differs from the approved target"),
             ("source", "Argo CD source access does not cover the exact pinned sources"),
+            ("unverified_source", "Argo CD source access was not verified for this binding"),
         )
         with self.fixture() as (_, env, requests, _):
             evidence = Path(env["CHECKOUT_SUBSTRATE_EVIDENCE"])
@@ -550,7 +642,10 @@ class NamedInstallBookTests(unittest.TestCase):
                     else:
                         path = evidence / RECEIPTS["argoSourceAccess"]
                         receipt = json.loads(originals[path])
-                        receipt["sources"][0]["revision"] = "0" * 40
+                        if case == "source":
+                            receipt["sources"][0]["revision"] = "0" * 40
+                        else:
+                            receipt["outcome"] = "failed"
                         binding["receiptSha256"]["argoSourceAccess"] = write_json(path, receipt)
                     write_json(binding_path, binding)
 
@@ -582,10 +677,10 @@ class NamedInstallBookTests(unittest.TestCase):
             ("node", NODES, "nodes differ from the reviewed three-node inventory or are not Ready"),
             ("denied", ARGO_NAMESPACE, "Cannot read Argo CD namespace"),
             ("rollout", ARGO_STATEFULSET, "argocd-application-controller is not ready"),
-            ("ambiguous", ARGO_PODS, "repo-server Pod inventory is missing or ambiguous"),
+            ("ambiguous", REPO_PODS, "repo-server Pod inventory is missing or ambiguous"),
             (
                 "replacement",
-                ARGO_PODS,
+                REPO_PODS,
                 "source access receipt does not match the live repo-server identity",
             ),
         )
@@ -616,7 +711,9 @@ class NamedInstallBookTests(unittest.TestCase):
                     self.assertIn(message, refused.stderr)
                     self.assertNotIn("fixture-private", refused.stderr)
                     self.assertFalse(Path(env["CHECKOUT_FIRST_CHECKPOINT"]).exists())
-                    self.assertEqual(requests[-1].path, path)
+                    self.assertEqual(
+                        requests[-1].path, path[0] if isinstance(path, tuple) else path
+                    )
                     self.assertEqual({request.method for request in requests}, {"GET"})
                     requests.clear()
                     responses.clear()

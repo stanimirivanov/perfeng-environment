@@ -2287,13 +2287,15 @@ record alone cannot establish that Argo CD accepted the operation.
 - For a missing, changed or invalid Infrastructure receipt, get the exact
   qualification and bootstrap records from the owner for the registered target.
   For a refused Argo CD source-access receipt or a changed repo-server identity,
-  ask the Argo CD owner to verify all pinned source revisions again and approve
-  the new receipt. Preserve existing records during this review.
+  ask the Argo CD owner to verify fresh repository access and all pinned source
+  revisions again and approve the new receipt. If credential scope or source
+  configuration changes, get new approval even when the repo-server identity
+  stays the same. Preserve existing records during this review.
 - For an endpoint, UID, node or Argo CD readiness refusal, have Operations
   compare the dedicated context and the current registered target with the
-  approved handoff before retrying. A denied or ambiguous read needs owner
-  review. The verifier withholds Kubernetes responses and command diagnostics
-  that could contain credentials.
+  approved handoff before retrying. A denied, redirected, oversized or ambiguous
+  read needs owner review. The verifier withholds Kubernetes response bodies
+  and TLS diagnostics that could contain credentials.
 - If capture reports that the destination exists, keep that record and select
   an unused path before retrying. Keep the same approved prior record for resume.
   [Named substrate commands](named-checkout-preview.md#verify-the-named-install-substrate)

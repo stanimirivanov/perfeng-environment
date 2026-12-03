@@ -1,15 +1,20 @@
 """Bind named substrate observations to the approved private owner evidence."""
 
+import base64
 import hashlib
+import http.client
 import json
-import os
 import re
-import subprocess
+import socket
+import ssl
+import tempfile
+import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import yaml
 
@@ -39,10 +44,21 @@ RECEIPTS = {
 }
 CONTAINER_ID = re.compile(r"containerd://[0-9a-f]{64}")
 MAX_RECORD_BYTES = 65536
+MAX_API_RESPONSE_BYTES = 1024 * 1024
+API_REQUEST_SECONDS = 5
+API_VERIFICATION_SECONDS = 60
 ARGO_NAMESPACE = "/api/v1/namespaces/argocd"
 ARGO_WORKLOADS = "/apis/apps/v1/namespaces/argocd"
 ARGO_OWNER = {"infra.k8s-infrastructure.io/owner": "registered-kind-argocd"}
 REPO_SERVER = "argocd-repo-server"
+
+
+@dataclass(frozen=True)
+class RepoServerIdentity:
+    deployment_uid: str
+    deployment_generation: int
+    pod_uid: str
+    container_id: str
 
 
 @dataclass(frozen=True)
@@ -53,7 +69,7 @@ class Approval:
     binding_sha: str
     receipt_digests: dict[str, str]
     profile: dict[str, Any]
-    repo_server: dict[str, Any]
+    repo_server: RepoServerIdentity
 
     def checkpoint(self) -> dict[str, Any]:
         return {
@@ -155,7 +171,9 @@ def check_qualification(qualification: dict, binding: CheckoutBinding, profile: 
     )
 
 
-def check_source_access(value: dict, identity: dict, expected: set[tuple[str, str]]) -> dict:
+def check_source_access(
+    value: dict, identity: dict, expected: set[tuple[str, str]]
+) -> RepoServerIdentity:
     mapping(
         value, set(identity) | {"repoServer", "sources", "outcome"}, "Argo CD source access receipt"
     )
@@ -175,19 +193,20 @@ def check_source_access(value: dict, identity: dict, expected: set[tuple[str, st
         observed.add((source["repoURL"], source["revision"]))
     if observed != expected:
         raise ValueError("Argo CD source access does not cover the exact pinned sources")
-    server = value["repoServer"]
-    mapping(
-        server,
+    server = mapping(
+        value["repoServer"],
         {"deploymentUID", "deploymentGeneration", "podUID", "containerID"},
         "Argo CD repo-server identity",
     )
-    string(server["deploymentUID"], CLUSTER_UID, "Argo CD repo-server Deployment UID")
-    string(server["podUID"], CLUSTER_UID, "Argo CD repo-server Pod UID")
-    string(server["containerID"], CONTAINER_ID, "Argo CD repo-server container identity")
     generation = server["deploymentGeneration"]
     if type(generation) is not int or generation < 1:
         raise ValueError("Invalid Argo CD repo-server Deployment generation")
-    return server
+    return RepoServerIdentity(
+        string(server["deploymentUID"], CLUSTER_UID, "Argo CD repo-server Deployment UID"),
+        generation,
+        string(server["podUID"], CLUSTER_UID, "Argo CD repo-server Pod UID"),
+        string(server["containerID"], CONTAINER_ID, "Argo CD repo-server container identity"),
+    )
 
 
 def approved_inputs(
@@ -242,8 +261,10 @@ def approved_inputs(
     )
 
 
-def selected_config(path: Path, binding: CheckoutBinding) -> bytes:
-    """Snapshot only the explicit context and its static, TLS-verified credentials."""
+def selected_credentials(
+    path: Path, binding: CheckoutBinding
+) -> tuple[ssl.SSLContext, dict[str, str]]:
+    """Load only the explicit context and its static, TLS-verified credentials."""
     try:
         if not path.is_file() or path.absolute() != path.resolve(strict=True):
             raise ValueError
@@ -261,70 +282,102 @@ def selected_config(path: Path, binding: CheckoutBinding) -> bytes:
         ) from None
     if cluster.get("server") != binding.api_server:
         raise ValueError("The selected checkout context has a different API endpoint")
-    if (
-        set(cluster) != {"server", "certificate-authority-data"}
-        or not cluster["certificate-authority-data"]
-    ):
+    authority = cluster.get("certificate-authority-data")
+    if set(cluster) != {"server", "certificate-authority-data"} or not isinstance(authority, str):
         raise ValueError("The dedicated checkout kubeconfig must embed the API server CA")
     if set(user) not in ({"token"}, {"client-certificate-data", "client-key-data"}) or not all(
         isinstance(value, str) and value for value in user.values()
     ):
         raise ValueError("The dedicated checkout kubeconfig requires embedded static credentials")
 
-    return json.dumps(
-        {
-            "apiVersion": "v1",
-            "kind": "Config",
-            "current-context": binding.context,
-            "clusters": [{"name": binding.context, "cluster": cluster}],
-            "contexts": [
-                {
-                    "name": binding.context,
-                    "context": {"cluster": binding.context, "user": "checkout"},
-                }
-            ],
-            "users": [{"name": "checkout", "user": user}],
-        }
-    ).encode("utf-8")
+    trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        ca = base64.b64decode("".join(authority.split()), validate=True)
+        trust.load_verify_locations(
+            cadata=ca.decode("ascii") if b"-----BEGIN CERTIFICATE-----" in ca else ca
+        )
+    except (ValueError, ssl.SSLError):
+        raise ValueError("Invalid embedded checkout API server CA") from None
+
+    token = user.get("token")
+    if token is not None:
+        if not re.fullmatch(r"[!-~]+", token):
+            raise ValueError("Invalid embedded checkout bearer token")
+        return trust, {"Authorization": f"Bearer {token}"}
+
+    # SSLContext loads the certificate and key from private files and keeps them in memory.
+    try:
+        with tempfile.NamedTemporaryFile() as certificate, tempfile.NamedTemporaryFile() as key:
+            for file, field in ((certificate, "client-certificate-data"), (key, "client-key-data")):
+                file.write(base64.b64decode("".join(user[field].split()), validate=True))
+                file.flush()
+            trust.load_cert_chain(certificate.name, key.name, password=b"")
+    except (OSError, ValueError):
+        raise ValueError("Invalid embedded checkout client certificate or key") from None
+    return trust, {}
 
 
 class LiveReads:
     """Use fixed API GETs against one TLS-verified snapshot of the approved context."""
 
     def __init__(self, path: Path, binding: CheckoutBinding):
-        self.config = selected_config(path, binding)
-        self.context = binding.context
-        self.deadline = time.monotonic() + 60
+        self.trust, self.headers = selected_credentials(path, binding)
+        endpoint = urlsplit(binding.api_server)
+        self.host = endpoint.hostname
+        self.port = endpoint.port
+        self.deadline = time.monotonic() + API_VERIFICATION_SECONDS
 
     def get(self, path: str, label: str) -> bytes:
-        # A file snapshot prevents later kubeconfig changes from redirecting a request.
-        # Kubeconfig is fed over stdin so the credentials remain out of arguments and files.
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise ValueError(f"Timed out before reading {label}")
+        deadline = min(self.deadline, time.monotonic() + API_REQUEST_SECONDS)
+
+        def remaining() -> float:
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError
+            return seconds
+
+        message = f"Cannot read {label} from the approved Kubernetes API"
+        assert self.host is not None and self.port is not None
         try:
-            result = subprocess.run(
-                [
-                    "kubectl",
-                    "--kubeconfig=/dev/stdin",
-                    "--context",
-                    self.context,
-                    "--request-timeout=5s",
-                    "get",
-                    "--raw",
-                    path,
-                ],
-                input=self.config,
-                capture_output=True,
-                check=True,
-                timeout=min(remaining, 7),
-                env={"PATH": os.environ.get("PATH", os.defpath), "KUBECTL_KUBERC": "false"},
-            )
-        except subprocess.TimeoutExpired:
-            raise ValueError(f"Timed out reading {label}") from None
-        except (OSError, subprocess.CalledProcessError):
-            raise ValueError(f"Cannot read {label} from the approved Kubernetes API") from None
-        return result.stdout
+            # Connect directly to the bound loopback endpoint. HTTPSConnection never follows
+            # redirects, and the same deadline covers connection, handshake and HTTP reads.
+            with socket.create_connection((self.host, self.port), timeout=remaining()) as peer:
+                peer.settimeout(remaining())
+                with self.trust.wrap_socket(peer, server_hostname=self.host) as channel:
+                    connection = http.client.HTTPSConnection(
+                        self.host, self.port, context=self.trust
+                    )
+                    connection.sock = channel
+
+                    def interrupt() -> None:
+                        # Interrupt a slow response without changing SSLSocket's TLS state.
+                        with suppress(OSError):
+                            socket.socket.shutdown(channel, socket.SHUT_RDWR)
+
+                    timer = threading.Timer(remaining(), interrupt)
+                    timer.start()
+                    try:
+                        connection.request("GET", path, headers=self.headers)
+                        with connection.getresponse() as response:
+                            if response.status != 200:
+                                raise ValueError(message)
+                            raw = response.read(MAX_API_RESPONSE_BYTES + 1)
+                            remaining()
+                            if len(raw) > MAX_API_RESPONSE_BYTES:
+                                raise ValueError(
+                                    f"Kubernetes response for {label} exceeds the size limit"
+                                )
+                            if response.length not in (None, 0):
+                                raise ValueError(message)
+                    finally:
+                        timer.cancel()
+                        timer.join()
+                        connection.close()
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, TimeoutError) or time.monotonic() >= deadline:
+                raise ValueError(f"Timed out reading {label}") from None
+            raise ValueError(message) from None
+        return raw
 
     def obj(self, path: str, label: str, kind: str, version: str = "v1") -> dict:
         raw = self.get(path, label)
@@ -457,11 +510,11 @@ def controller(metadata: dict, kind: str) -> dict:
     return owners[0]
 
 
-def verify_repo_server(kube: LiveReads, metadata: dict, evidence: dict) -> None:
+def verify_repo_server(kube: LiveReads, metadata: dict, evidence: RepoServerIdentity) -> None:
     stale = "Argo CD source access receipt does not match the live repo-server identity"
     require_fields(
         metadata,
-        {"uid": evidence["deploymentUID"], "generation": evidence["deploymentGeneration"]},
+        {"uid": evidence.deployment_uid, "generation": evidence.deployment_generation},
         stale,
     )
     query = urlencode({"labelSelector": f"app.kubernetes.io/name={REPO_SERVER}"})
@@ -472,7 +525,7 @@ def verify_repo_server(kube: LiveReads, metadata: dict, evidence: dict) -> None:
         raise ValueError("Argo CD repo-server Pod inventory is missing or ambiguous")
     pod = pods[0]
     pod_meta = pod.get("metadata", {})
-    require_fields(pod_meta, {"namespace": "argocd", "uid": evidence["podUID"]}, stale)
+    require_fields(pod_meta, {"namespace": "argocd", "uid": evidence.pod_uid}, stale)
     status = pod.get("status", {})
     if pod_meta.get("deletionTimestamp") or status.get("phase") != "Running" or not ready(status):
         raise ValueError("Argo CD repo-server Pod is not Ready")
@@ -481,7 +534,7 @@ def verify_repo_server(kube: LiveReads, metadata: dict, evidence: dict) -> None:
     ]
     if len(statuses) != 1:
         raise ValueError("Argo CD repo-server container inventory is missing or ambiguous")
-    require_fields(statuses[0], {"ready": True, "containerID": evidence["containerID"]}, stale)
+    require_fields(statuses[0], {"ready": True, "containerID": evidence.container_id}, stale)
 
     owner = controller(pod_meta, "ReplicaSet")
     replica_name = string(owner.get("name"), CLUSTER_NAME, "Argo CD repo-server ReplicaSet name")
@@ -498,14 +551,14 @@ def verify_repo_server(kube: LiveReads, metadata: dict, evidence: dict) -> None:
     )
     require_fields(
         controller(replica_meta, "Deployment"),
-        {"name": REPO_SERVER, "uid": evidence["deploymentUID"]},
+        {"name": REPO_SERVER, "uid": evidence.deployment_uid},
         stale,
     )
 
 
 def verify_live_identity(kube: LiveReads, binding: CheckoutBinding) -> None:
     system = kube.obj("/api/v1/namespaces/kube-system", "kube-system identity", "Namespace")
-    metadata = system.get("metadata")
+    metadata = system.get("metadata", {})
     require_fields(
         metadata,
         {"name": "kube-system", "uid": binding.cluster_uid},

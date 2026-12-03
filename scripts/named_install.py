@@ -58,8 +58,9 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true", help="Enable bounded live reads")
     parser.add_argument("--kubeconfig", type=Path)
     args = parser.parse_args()
-    # Missing objects in a partial clone must fail locally without a lazy fetch.
+    # Inspect pinned local objects without replacements or lazy fetches.
     os.environ["GIT_ALLOW_PROTOCOL"] = ""
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         if args.execute != (args.kubeconfig is not None):
             raise ValueError(

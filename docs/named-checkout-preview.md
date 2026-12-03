@@ -242,26 +242,30 @@ the receipt digests and lower-case hashes without a `sha256:` prefix.
 
 ### Obtain the Argo CD owner's evidence before root activation
 
-The separately authorized Argo CD owner verifies exact source access through
-the running Argo CD instance after the scoped repository credentials are in
-place. On the pinned Argo CD version, the owner can use the
-`RepositoryService.ListApps` GET at `/api/v1/repositories/{repo}/apps`, with
-the exact repository URL encoded as a path segment, the full `revision`, and
-the authorized `appProject` and `appName`. The approved root uses `default`
-and `perfeng-checkout-439-root`. Use a TLS-verified authenticated Argo CD
-session whose authorized owner can read repositories and create or update the
-named Application in a project that allows the sources. The GET works before
-the Application exists. The installer verifier uses read permissions on the
-Kubernetes inspection objects listed below.
-[Pinned Argo CD API](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/server/repository/repository.proto)
+The separately authorized Argo CD owner uses a TLS-verified authenticated
+session after the scoped repository credentials are in place. The owner needs
+permission to read the repositories and to create or update the named
+Application in a project that allows the sources. Keep access tokens, logs
+and responses private.
 
-Require successful discovery of the indicated path from each exact revision
-and independently confirm a fresh fetch and checkout for the pair by the
-current repo-server. Argo CD can serve a cached result for this API, so stop
-if the owner cannot establish current source access from the private
-repo-server observations. A laptop fetch or a repository connectivity status
-alone is insufficient. Keep access tokens, logs and responses private.
-[Pinned repo-server discovery](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/reposerver/repository/repository.go#L234)
+1. Encode each exact repository URL as a path segment. Before first
+   verification and again before resume, call the Argo CD GET
+   `/api/v1/repositories/{repo}?appProject=default&forceRefresh=true` for each
+   distinct repository. Require `connectionState.status` to be `Successful`
+   for both repositories using the active credentials. The forced check
+   refreshes the repository connection state.
+   [Pinned Argo CD API](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/server/repository/repository.proto)
+2. Verify each listed path at its full pinned `revision` using the pinned
+   `RepositoryService.ListApps` GET at `/api/v1/repositories/{repo}/apps`, with
+   `appProject=default` and `appName=perfeng-checkout-439-root`. The GET works
+   before the Application exists. Corroborate discovery with private
+   observations of the current repo-server fetching with the active
+   credentials and checking out the exact commits it inspected. One fetch may
+   supply several pinned revisions of the same repository. Cached discovery,
+   a successful connectivity check, and a laptop fetch each lack part of this
+   evidence. Stop if exact revision discovery through the current repo-server
+   cannot be established for every pair.
+   [Pinned repo-server discovery](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/reposerver/repository/repository.go#L234)
 
 | Git repository | Exact revision | Discovery path |
 | --- | --- | --- |
@@ -282,11 +286,15 @@ succeed. Include exactly these fields.
 | `sources` | Array of four objects with only `repoURL` and `revision`, one per pair above |
 | `outcome` | `verified` |
 
-Refresh the owner evidence and approve a new binding if the credential or
-source access scope changes, or if the repo-server Deployment, Pod, or
-container identity changes. Keep earlier records and use first verification
-with the newly approved binding. The Infrastructure receipts must still cover
-that exact target, profile and revision.
+Before resume, obtain the owner's confirmation in the private handoff that the
+fresh connectivity results and exact-revision proof still apply to the active
+repository configuration and credential scope. Changes to credentials,
+repository configuration, upstream access grants, or repo-server identity
+require new owner observations, a fresh receipt, and a newly approved binding.
+This applies even when the repo-server Deployment, Pod, and container identities
+stay the same. Withhold approval if current access is unclear. Keep earlier
+records and use first verification with the newly approved binding. The
+Infrastructure receipts must still cover that exact target, profile and revision.
 
 ### Preview, verify, and resume
 
@@ -316,7 +324,9 @@ endpoint, live `kube-system` UID, API readiness, exact three-node inventory
 and each node's Ready condition. It observes the Infrastructure-owned Argo CD
 namespace and seven workloads, then matches the repo-server Deployment,
 ReplicaSet, Ready Pod and container to the approved source-access evidence.
-It uses bounded Kubernetes GETs and reads no Secrets.
+Each Kubernetes GET goes directly to the bound HTTPS API and has response-size
+and time limits. Source access freshness comes from the approved owner handoff.
+The installer uses only the Kubernetes permissions for these inspection reads.
 
 Run the first live verification and save its completed checkpoint as a new
 private record. Set `CHECKOUT_FIRST_CHECKPOINT` to an unused path in the

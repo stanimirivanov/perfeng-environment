@@ -1,4 +1,4 @@
-"""Serve fixture-owned responses for the named checkout kubectl commands."""
+"""Serve fixture-owned Kubernetes responses for the named checkout commands."""
 
 import json
 import ssl
@@ -14,6 +14,7 @@ from uuid import NAMESPACE_URL, uuid5
 NAMESPACE = "/api/v1/namespaces/kube-system"
 CONFIGMAPS = "/api/v1/namespaces/perf-platform/configmaps"
 UID = "da03a7d6-086b-4b54-a823-2f1e67bf7ef0"
+FixtureResponses = dict[str | tuple[str, str], tuple[int, dict | str | None]]
 
 
 @dataclass(frozen=True)
@@ -113,7 +114,9 @@ def kubernetes_api(
     *,
     uncertain_create: bool = False,
     tls: ssl.SSLContext | None = None,
-    responses: dict[str, tuple[int, dict | str | None]] | None = None,
+    responses: FixtureResponses | None = None,
+    redirects: dict[str, str] | None = None,
+    expected_bearer: str | None = None,
 ):
     requests: list[Request] = []
     reads: dict[tuple[str, str], dict[str, Any] | str] = {}
@@ -170,12 +173,17 @@ def kubernetes_api(
             url = urlsplit(self.path)
             query = parse_qs(url.query)
             requests.append(Request("GET", url.path, query))
-            if responses is not None and url.path in responses:
-                status, value = responses[url.path]
-                if isinstance(value, str):
-                    self.respond(status, value.encode("utf-8"), "text/plain")
-                else:
-                    self.write_json(status, value)
+            if (
+                expected_bearer is not None
+                and self.headers.get("Authorization") != f"Bearer {expected_bearer}"
+            ):
+                self.write_json(401, None)
+                return
+            if redirects is not None and url.path in redirects:
+                self.send_response(302)
+                self.send_header("Location", redirects[url.path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             selector = next(
                 (
@@ -185,6 +193,15 @@ def kubernetes_api(
                 ),
                 "",
             )
+            if responses is not None:
+                response = responses.get((url.path, selector), responses.get(url.path))
+                if response is not None:
+                    status, value = response
+                    if isinstance(value, str):
+                        self.respond(status, value.encode("utf-8"), "text/plain")
+                    else:
+                        self.write_json(status, value)
+                    return
             document: dict[str, Any] | str | None = discovery.get(url.path)
             if document is None:
                 document = reads.get((url.path, selector))
