@@ -1,6 +1,7 @@
-"""Serve fixture-owned responses for the named checkout kubectl commands."""
+"""Serve fixture-owned Kubernetes responses for the named checkout commands."""
 
 import json
+import ssl
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from uuid import NAMESPACE_URL, uuid5
 NAMESPACE = "/api/v1/namespaces/kube-system"
 CONFIGMAPS = "/api/v1/namespaces/perf-platform/configmaps"
 UID = "da03a7d6-086b-4b54-a823-2f1e67bf7ef0"
+FixtureResponses = dict[str | tuple[str, str], tuple[int, dict | str | None]]
 
 
 @dataclass(frozen=True)
@@ -108,7 +110,14 @@ def complete_job(
 
 
 @contextmanager
-def kubernetes_api(*, uncertain_create: bool = False):
+def kubernetes_api(
+    *,
+    uncertain_create: bool = False,
+    tls: ssl.SSLContext | None = None,
+    responses: FixtureResponses | None = None,
+    redirects: dict[str, str] | None = None,
+    expected_bearer: str | None = None,
+):
     requests: list[Request] = []
     reads: dict[tuple[str, str], dict[str, Any] | str] = {}
     batch_version = {"groupVersion": "batch/v1", "version": "v1"}
@@ -164,6 +173,18 @@ def kubernetes_api(*, uncertain_create: bool = False):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
             requests.append(Request("GET", url.path, query))
+            if (
+                expected_bearer is not None
+                and self.headers.get("Authorization") != f"Bearer {expected_bearer}"
+            ):
+                self.write_json(401, None)
+                return
+            if redirects is not None and url.path in redirects:
+                self.send_response(302)
+                self.send_header("Location", redirects[url.path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             selector = next(
                 (
                     query[key][0]
@@ -172,6 +193,15 @@ def kubernetes_api(*, uncertain_create: bool = False):
                 ),
                 "",
             )
+            if responses is not None:
+                response = responses.get((url.path, selector), responses.get(url.path))
+                if response is not None:
+                    status, value = response
+                    if isinstance(value, str):
+                        self.respond(status, value.encode("utf-8"), "text/plain")
+                    else:
+                        self.write_json(status, value)
+                    return
             document: dict[str, Any] | str | None = discovery.get(url.path)
             if document is None:
                 document = reads.get((url.path, selector))
@@ -222,6 +252,13 @@ def kubernetes_api(*, uncertain_create: bool = False):
             else:
                 self.write_json(404, None)
 
+        def unexpected_write(self):
+            url = urlsplit(self.path)
+            requests.append(Request(self.command, url.path, parse_qs(url.query)))
+            self.write_json(405, None)
+
+        do_DELETE = do_PATCH = do_PUT = unexpected_write
+
         def write_json(self, status: int, document):
             self.respond(status, json.dumps(document).encode("utf-8"), "application/json")
 
@@ -236,10 +273,13 @@ def kubernetes_api(*, uncertain_create: bool = False):
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Kubernetes) as server:
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}", requests
+            endpoint = f"127.0.0.1:{server.server_port}"
+            yield (f"https://{endpoint}" if tls else f"http://{endpoint}"), requests
         finally:
             server.shutdown()
             thread.join(timeout=5)

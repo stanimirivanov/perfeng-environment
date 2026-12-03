@@ -50,6 +50,7 @@ class InfrastructureReleaseTests(unittest.TestCase):
                 "ref": lock.revision,
                 "path": "k8s-infrastructure",
                 "persist-credentials": False,
+                "fetch-depth": 0,
             },
         )
         validation = next(
