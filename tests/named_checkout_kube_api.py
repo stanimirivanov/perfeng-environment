@@ -1,9 +1,10 @@
 """Serve fixture-owned Kubernetes responses for the named checkout commands."""
 
 import json
+import socket
 import ssl
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +16,11 @@ NAMESPACE = "/api/v1/namespaces/kube-system"
 CONFIGMAPS = "/api/v1/namespaces/perf-platform/configmaps"
 UID = "da03a7d6-086b-4b54-a823-2f1e67bf7ef0"
 FixtureResponses = dict[str | tuple[str, str], tuple[int, dict | str | None]]
+JOB_LOG_RESULTS = {
+    "bucket": "Artifact bucket exists and is accessible",
+    "keycloak-database": "Keycloak database owner and application login verified with TLSv1.3.",
+    "database-roles": "Control Plane database roles and logins verified with TLS.",
+}
 
 
 @dataclass(frozen=True)
@@ -57,16 +63,33 @@ def resource_list(version: str, *resources: dict[str, Any]) -> dict[str, Any]:
 def complete_job(
     submitted: dict[str, Any], jobs_path: str, reads: dict[tuple[str, str], dict[str, Any] | str]
 ) -> dict[str, Any]:
-    name = f"{submitted['metadata']['generateName']}fixture"
+    metadata = submitted["metadata"]
+    name = metadata.get("name") or f"{metadata['generateName']}fixture"
     namespace = submitted["metadata"]["namespace"]
     uid = str(uuid5(NAMESPACE_URL, f"{jobs_path}/{name}"))
     selector = {"batch.kubernetes.io/controller-uid": uid}
-    containers = submitted["spec"]["template"]["spec"]["containers"]
+    template = submitted["spec"]["template"]
+    template_metadata = template.get("metadata", {})
+    labels = (
+        template_metadata.get("labels", {})
+        | selector
+        | {
+            "batch.kubernetes.io/job-name": name,
+            "controller-uid": uid,
+            "job-name": name,
+        }
+    )
+    pod_spec = template["spec"]
+    containers = pod_spec["containers"]
     job = {
         **submitted,
-        "metadata": submitted["metadata"] | {"name": name, "uid": uid, "resourceVersion": "1"},
-        "spec": submitted["spec"] | {"selector": {"matchLabels": selector}},
-        "status": {"conditions": [{"type": "Complete", "status": "True"}]},
+        "metadata": metadata | {"name": name, "uid": uid, "resourceVersion": "1"},
+        "spec": submitted["spec"]
+        | {
+            "selector": {"matchLabels": selector},
+            "template": template | {"metadata": template_metadata | {"labels": labels}},
+        },
+        "status": {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]},
     }
     pod_name = f"{name}-pod"
     pods_path = f"/api/v1/namespaces/{namespace}/pods"
@@ -77,36 +100,70 @@ def complete_job(
             "name": pod_name,
             "namespace": namespace,
             "uid": str(uuid5(NAMESPACE_URL, f"{pods_path}/{pod_name}")),
-            "labels": selector | {"batch.kubernetes.io/job-name": name},
+            "labels": labels,
             "ownerReferences": [
-                {"apiVersion": "batch/v1", "kind": "Job", "name": name, "uid": uid}
+                {
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "name": name,
+                    "uid": uid,
+                    "controller": True,
+                }
             ],
         },
-        "spec": {"containers": containers},
+        "spec": pod_spec,
         "status": {
             "phase": "Succeeded",
             "containerStatuses": [
-                {"name": container["name"], "imageID": container["image"]}
+                {
+                    "name": container["name"],
+                    "image": container["image"],
+                    "imageID": "docker-pullable://" + container["image"],
+                    "restartCount": 0,
+                    "state": {"terminated": {"exitCode": 0}},
+                }
                 for container in containers
             ],
         },
     }
     reads[(f"{jobs_path}/{name}", "")] = job
-    reads[(jobs_path, f"metadata.name={name}")] = {
-        "apiVersion": "batch/v1",
-        "kind": "JobList",
-        "metadata": {"resourceVersion": "1"},
-        "items": [job],
-    }
-    pod_list = {"apiVersion": "v1", "kind": "PodList", "items": [pod]}
-    reads[(pods_path, f"batch.kubernetes.io/job-name={name}")] = pod_list
-    reads[(pods_path, f"batch.kubernetes.io/controller-uid={uid}")] = pod_list
+    reads[(f"{pods_path}/{pod_name}", "")] = pod
     for container in containers:
         container_name = container["name"]
-        reads[(f"{pods_path}/{pod_name}/log", container_name)] = (
-            f"fixture verified {container_name}\n"
-        )
+        if container_name in {"k6", "analysis"}:
+            result = container["args"][-1].rsplit("@", 1)[-1]
+        else:
+            result = next(
+                (output for step, output in JOB_LOG_RESULTS.items() if f"439-{step}-" in name),
+                "COMMIT",
+            )
+        reads[(f"{pods_path}/{pod_name}/log", container_name)] = result + "\n"
     return job
+
+
+def collection_items(path, query, reads):
+    fields = query.get("fieldSelector", [""])[0]
+    labels = query.get("labelSelector", [""])[0]
+
+    def matches(values, selectors):
+        if not selectors:
+            return True
+        for selector in selectors.split(","):
+            key, operator, value = selector.partition("=")
+            if not operator or values.get(key) != value:
+                return False
+        return True
+
+    items = []
+    for (resource, selector), candidate in tuple(reads.items()):
+        if selector or resource.rpartition("/")[0] != path or not isinstance(candidate, dict):
+            continue
+        metadata = candidate["metadata"]
+        if matches(metadata.get("labels", {}), labels) and matches(
+            {"metadata.name": metadata["name"]}, fields
+        ):
+            items.append(candidate)
+    return items
 
 
 @contextmanager
@@ -167,6 +224,9 @@ def kubernetes_api(
         f"/apis/batch/v1/namespaces/{namespace}/jobs"
         for namespace in ("perf-platform", "perf-generators")
     }
+    pods = {
+        f"/api/v1/namespaces/{namespace}/pods" for namespace in ("perf-platform", "perf-generators")
+    }
 
     class Kubernetes(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -202,27 +262,21 @@ def kubernetes_api(
                     else:
                         self.write_json(status, value)
                     return
-            document: dict[str, Any] | str | None = discovery.get(url.path)
-            if document is None:
-                document = reads.get((url.path, selector))
+            if url.path in jobs or url.path in pods:
+                kind, version = ("JobList", "batch/v1") if url.path in jobs else ("PodList", "v1")
+                self.write_json(
+                    200,
+                    {
+                        "kind": kind,
+                        "apiVersion": version,
+                        "metadata": {"resourceVersion": "1"},
+                        "items": collection_items(url.path, query, reads),
+                    },
+                )
+                return
+            document = discovery.get(url.path) or reads.get((url.path, selector))
             if isinstance(document, str):
                 self.respond(200, document.encode("utf-8"), "text/plain")
-            elif document is not None and query.get("watch") == ["true"]:
-                [job] = document["items"]
-                bookmark = {
-                    "apiVersion": "batch/v1",
-                    "kind": "Job",
-                    "metadata": {
-                        "annotations": {"k8s.io/initial-events-end": "true"},
-                        "resourceVersion": job["metadata"]["resourceVersion"],
-                    },
-                }
-                events = [
-                    {"type": "ADDED", "object": job},
-                    {"type": "BOOKMARK", "object": bookmark},
-                ]
-                payload = "".join(f"{json.dumps(event)}\n" for event in events)
-                self.respond(200, payload.encode("utf-8"), "application/json")
             else:
                 self.write_json(200 if document is not None else 404, document)
 
@@ -230,23 +284,22 @@ def kubernetes_api(
             url = urlsplit(self.path)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(Request("POST", url.path, parse_qs(url.query), body))
+            if (
+                expected_bearer is not None
+                and self.headers.get("Authorization") != f"Bearer {expected_bearer}"
+            ):
+                self.write_json(401, None)
+                return
             if url.path == CONFIGMAPS:
+                reads[(f"{CONFIGMAPS}/{body['metadata']['name']}", "")] = body
                 self.write_json(201, body)
             elif url.path in jobs:
                 job = complete_job(body, url.path, reads)
                 if uncertain_create:
-                    # The API retained the Job but did not confirm it to the caller.
-                    self.write_json(
-                        500,
-                        {
-                            "apiVersion": "v1",
-                            "kind": "Status",
-                            "status": "Failure",
-                            "reason": "InternalError",
-                            "message": "fixture could not confirm Job creation",
-                            "code": 500,
-                        },
-                    )
+                    # The server retained the Job and Pod before losing the response.
+                    self.close_connection = True
+                    with suppress(OSError):
+                        self.connection.shutdown(socket.SHUT_RDWR)
                 else:
                     self.write_json(201, job)
             else:

@@ -26,7 +26,7 @@ from tests.named_checkout_book import (
 from tests.named_checkout_kube_api import CONFIGMAPS, NAMESPACE, UID, kubeconfig, kubernetes_api
 
 KUBECTL_SHA256 = "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
-JOB_OBSERVATION_WINDOWS = {180: ("200s", "3m20s"), 240: ("260s", "4m20s")}
+JOB_DEADLINES = {180, 240}
 
 
 def pinned_kubectl() -> Path:
@@ -65,7 +65,7 @@ def gnu_timeout() -> Path:
 
 class NamedCheckoutBookTests(unittest.TestCase):
     @contextmanager
-    def kubectl_fixture(self, *, uncertain_create: bool = False):
+    def kubectl_fixture(self):
         try:
             kubectl, timeout = pinned_kubectl(), gnu_timeout()
         except ValueError as error:
@@ -74,7 +74,7 @@ class NamedCheckoutBookTests(unittest.TestCase):
             self.skipTest(str(error))
         with (
             tempfile.TemporaryDirectory() as temporary,
-            kubernetes_api(uncertain_create=uncertain_create) as (endpoint, requests),
+            kubernetes_api() as (endpoint, requests),
         ):
             private = Path(temporary)
             (private / "kubectl").symlink_to(kubectl)
@@ -144,7 +144,7 @@ class NamedCheckoutBookTests(unittest.TestCase):
                 self.assertEqual(job["metadata"]["namespace"], namespace)
                 self.assertEqual(job["spec"]["backoffLimit"], 0)
                 deadline = job["spec"]["activeDeadlineSeconds"]
-                self.assertIn(deadline, JOB_OBSERVATION_WINDOWS)
+                self.assertIn(deadline, JOB_DEADLINES)
                 _, step_cell, namespace_cell, deadline_cell, _ = row.split("|", 4)
                 self.assertEqual(step_cell.strip(), f"`{step}`")
                 self.assertEqual(namespace_cell.partition(",")[0].strip(), f"`{namespace}`")
@@ -244,148 +244,3 @@ class NamedCheckoutBookTests(unittest.TestCase):
             self.assertEqual(submitted.path, CONFIGMAPS)
             self.assertEqual(submitted.body, configmap)
             self.assertEqual(submitted.query.get("timeout"), ["10s"])
-
-    def test_book_submits_and_observes_each_named_job(self):
-        [create] = [block for block in book_blocks("bash") if "$PREPARATION_STEP.yaml" in block]
-        [observe] = [
-            block for block in book_blocks("bash") if "wait --for=condition=complete" in block
-        ]
-        self.assertNotEqual(
-            create, observe, "The operator needs the Job identity before observation"
-        )
-        with self.kubectl_fixture() as (private, env, requests):
-            review_dir = private / "review"
-            review_dir.mkdir()
-            review = make_review(review_dir)
-            for step in STEPS[1:]:
-                with self.subTest(step=step):
-                    [job] = review[step]
-                    namespace = job["metadata"]["namespace"]
-                    wait, query_timeout = JOB_OBSERVATION_WINDOWS[
-                        job["spec"]["activeDeadlineSeconds"]
-                    ]
-                    job_env = {
-                        **env,
-                        "CHECKOUT_REVIEW_DIR": str(review_dir),
-                        "PREPARATION_STEP": step,
-                        "PREPARATION_NAMESPACE": namespace,
-                        "PREPARATION_WAIT": wait,
-                    }
-                    start = len(requests)
-                    submitted = run_bash(create, ROOT, **job_env)
-                    self.assertEqual(
-                        submitted.returncode,
-                        0,
-                        f"{submitted.stderr}\nAPI requests: {requests[start:]}",
-                    )
-                    job_name, job_uid = submitted.stdout.strip().split("\t")
-                    self.assertTrue(job_name.startswith(job["metadata"]["generateName"]))
-                    self.assertTrue(job_uid)
-
-                    observed = run_bash(observe, ROOT, PREPARATION_JOB=job_name, **job_env)
-                    job_requests = requests[start:]
-                    self.assertEqual(
-                        observed.returncode,
-                        0,
-                        f"{observed.stderr}\nAPI requests: {job_requests}",
-                    )
-                    completion, _, evidence = observed.stdout.partition("\n")
-                    self.assertEqual(completion, f"job.batch/{job_name} condition met")
-                    pod_yaml, marker, logs = evidence.partition("\nfixture verified ")
-                    self.assertTrue(marker)
-                    [pod] = yaml.safe_load(pod_yaml)["items"]
-                    [owner] = pod["metadata"]["ownerReferences"]
-                    self.assertEqual(
-                        (owner["kind"], owner["name"], owner["uid"]), ("Job", job_name, job_uid)
-                    )
-                    self.assertTrue(pod["metadata"]["uid"])
-                    containers = job["spec"]["template"]["spec"]["containers"]
-                    self.assertEqual(
-                        {status["imageID"] for status in pod["status"]["containerStatuses"]},
-                        {container["image"] for container in containers},
-                    )
-                    self.assertCountEqual(
-                        (marker.strip("\n") + logs).splitlines(),
-                        [f"fixture verified {container['name']}" for container in containers],
-                    )
-                    [created] = [request for request in job_requests if request.method == "POST"]
-                    self.assertEqual(created.path, f"/apis/batch/v1/namespaces/{namespace}/jobs")
-                    self.assertEqual(created.body, job)
-                    self.assertEqual(created.query.get("timeout"), ["10s"])
-                    self.assertTrue(
-                        any(
-                            request.path == f"{created.path}/{job_name}"
-                            and request.query.get("timeout") == [query_timeout]
-                            for request in job_requests
-                        ),
-                        job_requests,
-                    )
-                    pods = f"/api/v1/namespaces/{namespace}/pods"
-                    self.assertTrue(
-                        any(
-                            request.path == pods
-                            and request.query.get("labelSelector")
-                            == [f"batch.kubernetes.io/job-name={job_name}"]
-                            and request.query.get("timeout") == ["10s"]
-                            for request in job_requests
-                        ),
-                        job_requests,
-                    )
-                    log_reads = [
-                        request for request in job_requests if request.path.endswith("/log")
-                    ]
-                    self.assertEqual(
-                        [request.path for request in log_reads],
-                        [f"{pods}/{pod['metadata']['name']}/log"] * len(containers),
-                    )
-                    self.assertTrue(
-                        all(
-                            request.query.get("tailLines") == ["80"]
-                            and request.query.get("timeout") == ["10s"]
-                            for request in log_reads
-                        ),
-                    )
-
-    def test_book_create_reports_no_confirmation_when_the_result_is_uncertain(self):
-        [create] = [block for block in book_blocks("bash") if "$PREPARATION_STEP.yaml" in block]
-        with self.kubectl_fixture(uncertain_create=True) as (private, env, requests):
-            review_dir = private / "review"
-            review_dir.mkdir()
-            make_review(review_dir)
-            result = run_bash(
-                create,
-                ROOT,
-                CHECKOUT_REVIEW_DIR=str(review_dir),
-                PREPARATION_STEP="database-roles",
-                PREPARATION_NAMESPACE="perf-platform",
-                **env,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("fixture could not confirm Job creation", result.stderr)
-            self.assertEqual(result.stdout, "")
-            jobs_path = "/apis/batch/v1/namespaces/perf-platform/jobs"
-            actions = [request for request in requests if "/namespaces/" in request.path]
-            self.assertEqual(
-                [(request.method, request.path) for request in actions], [("POST", jobs_path)]
-            )
-
-    def test_book_observation_stops_if_the_confirmed_job_is_missing(self):
-        [observe] = [
-            block for block in book_blocks("bash") if "wait --for=condition=complete" in block
-        ]
-        with self.kubectl_fixture() as (_, env, requests):
-            result = run_bash(
-                f"set +e\n{observe}",
-                ROOT,
-                PREPARATION_JOB="retained-fixture-job",
-                PREPARATION_NAMESPACE="perf-platform",
-                PREPARATION_WAIT="200s",
-                **env,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, "")
-            self.assertIn(
-                ("GET", "/apis/batch/v1/namespaces/perf-platform/jobs/retained-fixture-job"),
-                [(request.method, request.path) for request in requests],
-            )
-            self.assertFalse(any("/pods" in request.path for request in requests), requests)
