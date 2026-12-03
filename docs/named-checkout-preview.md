@@ -248,17 +248,23 @@ permission to read the repositories and to create or update the named
 Application in a project that allows the sources. Keep access tokens, logs
 and responses private.
 
-1. Encode each exact repository URL as a path segment. Before first
-   verification and again before resume, call the Argo CD GET
-   `/api/v1/repositories/{repo}?appProject=default&forceRefresh=true` for each
-   distinct repository. Require `connectionState.status` to be `Successful`
-   for both repositories using the active credentials. The forced check
-   refreshes the repository connection state.
-   [Pinned Argo CD API](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/server/repository/repository.proto)
+1. Before first verification and again before resume, check each distinct
+   repository using the credentials selected by Argo CD. For the approved
+   `repo-creds` template, call the native `RepositoryService.ValidateAccess`
+   RPC with `repo` set to the exact URL, `type` set to `git`, and `project` set
+   to `default`. Omit credential fields so Argo CD loads the matching template.
+   This probe uses the owner's existing Argo CD repository-create permission,
+   tests connectivity through repo-server, and leaves configuration intact.
+   For an explicitly configured repository in the `default` project, use
+   `/api/v1/repositories/{repo}?appProject=default&forceRefresh=true` with the
+   exact URL encoded as a path segment. Require successful validation or a
+   refreshed `connectionState.status` of `Successful` for both repositories.
+   [Pinned Argo CD repository checks](https://github.com/argoproj/argo-cd/blob/e258ee23c3e52266d407572f4bcdfe7d9ed36cb5/server/repository/repository.go)
 2. Verify each listed path at its full pinned `revision` using the pinned
    `RepositoryService.ListApps` GET at `/api/v1/repositories/{repo}/apps`, with
-   `appProject=default` and `appName=perfeng-checkout-439-root`. The GET works
-   before the Application exists. Corroborate discovery with private
+   the exact URL encoded as a path segment, `appProject=default`, and
+   `appName=perfeng-checkout-439-root`. The GET works before the Application
+   exists. Corroborate discovery with private
    observations of the current repo-server fetching with the active
    credentials and checking out the exact commits it inspected. One fetch may
    supply several pinned revisions of the same repository. Cached discovery,
