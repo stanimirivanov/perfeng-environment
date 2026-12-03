@@ -44,6 +44,12 @@ def digest(value: dict) -> str:
 def write_record(path: Path, value: dict, *, label: str = "preparation record") -> str:
     """Flush an owner-only immutable record and its directory before reporting success."""
     body = encoded(value)
+    write_bytes(path, body, label=label)
+    return hashlib.sha256(body).hexdigest()
+
+
+def write_bytes(path: Path, body: bytes, *, label: str) -> None:
+    """Flush owner-only bytes at an unused path without replacing retained evidence."""
     try:
         temporary = None
         try:
@@ -66,7 +72,6 @@ def write_record(path: Path, value: dict, *, label: str = "preparation record") 
             os.close(fd)
     except OSError:
         raise ValueError(f"Cannot save private {label} {path.name}") from None
-    return hashlib.sha256(body).hexdigest()
 
 
 @contextmanager

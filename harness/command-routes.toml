@@ -524,6 +524,12 @@ purpose = "Preview or explicitly collect read-only local Kubernetes benchmark qu
 definition = "sha256:928ee2aaf1e58bbd503a6dac20e9a0b0425e8f2bb3688a607f7efeb63404595c"
 
 [[routes]]
+id = "script:scripts/named_checkout_run.py"
+owner = "Environment operations"
+purpose = "Preview the approved named policy, submit one CI Run and resume verified original-report reads through Console."
+definition = "sha256:aae62cd6b96050453cf6171e6afb576327c2f7fe9f15d6a9a3eb863098d0c50e"
+
+[[routes]]
 id = "script:scripts/named_console_owner.py"
 owner = "Environment operations"
 purpose = "Collect a bound Console connectivity receipt using the separately authorized pods/exec permission."
@@ -1476,8 +1482,8 @@ definition = "sha256:113830dd7317f253593bbecb0b86843932b1be7721d019e4a34dceb6b75
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-3"
 owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-contracts source."
-definition = "sha256:5846a60ca1daac744e3cfe2f69b8569585b9ad9b262b76c47f210322622eed2e"
+purpose = "Check out the reviewed perfeng-contracts source and the pinned named report schemas."
+definition = "sha256:f9dbbf14a150242f013aef9f30ddb18c3ace82d654770c663fbef2673d624a8c"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-4"

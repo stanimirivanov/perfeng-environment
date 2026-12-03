@@ -313,6 +313,16 @@ command uses local Node and jq, a fixture kubectl exec boundary and the
 loopback Gateway. The test stops capture when a Pod is replaced during the
 probe. In CI, the checksum-verified Helm installation precedes `make verify`.
 
+The named Run fixture copies the preview, submit and resume blocks from the
+same chapter and uses scoped loopback HTTPS substitutes for the CI and
+Console authorities. It requires curl 8.4 or newer, OpenSSL and the staged
+Contracts 0.13.0 Git objects. The fixture accepts an attempt and drops the
+acknowledgement, then denies or interrupts an original-report read before
+successful read-only resume. It exercises both threshold selections with a
+fixture-only second Packaging commit and a fresh authenticated fetch of the
+first report. The regular PR validation runs these fixtures in `make verify`.
+Link that exact tested commit and check result in #427 before #443 rehearses.
+
 `make named-checkout-database-check` requires Linux AMD64 images, a local Docker
 engine and OpenSSL. Use the `--images` option on
 `uv run --locked --offline python -m tests.integration.named_checkout_database`

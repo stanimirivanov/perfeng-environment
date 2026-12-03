@@ -2381,3 +2381,16 @@ inside the handoff. [Preparation guide](named-checkout-preview.md#verify-named-f
   handoff. A capture-limit failure means the fixture could not qualify log
   redaction for that run.
   [Candidate fixture and recovery](cloudnativepg-checkout-database-fixture.md)
+
+
+## Named checkout Run and report refusals
+
+| Stop | Recovery |
+| --- | --- |
+| Changed lock, checkout binding or policy bytes | Restore the reviewed selection and exact private receipts. Resolve the mismatch with Operations before submitting. |
+| Wrong cluster UID, failed Gateway TLS or pending workload activation | Check the dedicated context, bound Gateway and approved CA, and the synced Control Plane revision and registry. If a private attempt exists, resolve it before any further submission. |
+| Lost or malformed submission acknowledgement | Preserve the attempt as uncertain. Ask the Control Plane owner to correlate the exact request, key, machine authority and original Run. Use only the copied authenticated resume command after an independent confirmation. |
+| Denied or interrupted scoped read | Keep the original attempt and evidence. Renew the approved Console session or ask the Service owner to verify the current reader grant. Repeat resume after access or connectivity is restored. |
+| Original bytes, candidate, producer, policy or rule coverage disagree | Preserve the records from the stopped attempt. Ask the evidence owner to reconcile the discrepancy. A verdict requires a verified report. |
+
+[Named checkout commands](named-checkout-preview.md#submit-one-named-checkout-run)

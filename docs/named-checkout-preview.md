@@ -14,6 +14,8 @@
   Control Plane's migration and grants before syncing workloads.
 - Save the workload readiness checkpoint after manual sync and fresh
   HTTPS evidence from the laptop and Console.
+- Submit one named CI Run for each approved policy selection. Verify original
+  bytes through the Console and keep both private attempt directories.
 
 ## Stage the reviewed sources
 
@@ -926,11 +928,166 @@ Keep earlier checkpoints on any refusal. Repeat verification with current
 owner evidence and a new output path before the authenticated walkthrough.
 [Workload readiness refusals](troubleshooting.md#named-install-workload-readiness-refusals)
 
+## Submit one named checkout Run
+
+Keep the completed workload checkpoint, checkout binding, and exact
+stored policy bytes and signed-off read receipt from preparation. Set
+`CHECKOUT_RUN_LOCK` to the reviewed [named Deployment Lock](../deployments/checkout-439.json)
+for the first pass. Set `CONTRACTS_ROOT` to the local `perfeng-contracts` checkout
+with the reviewed 0.13.0 Git objects at
+`badd9206a88a48042dda54a25c6e362088d23858`. The selection uses the Registry
+and Policy bytes from the selected Packaging Git objects and the candidate
+revision pinned by the sample SUT Application.
+
+Have the Operations owner provide `CHECKOUT_RUN_APPROVAL` as an owner-only
+JSON file in the private handoff. The approval records these fields.
+
+| Fields | Source |
+| --- | --- |
+| `schemaVersion`, `environmentRevision`, `checkoutBindingSha256`, `clusterUID` | Completed workload checkpoint for this target |
+| `deploymentLockSha256`, `workloadCheckpointSha256`, `policyReadReceiptSha256` | SHA-256 of the exact selected lock, completed workload checkpoint and storage owner's verified policy receipt bytes |
+| `owner`, `controlPlaneApplicationUID` | Approving Operations owner and UID of the bound Control Plane Application |
+| `ciSubject`, `ciClientId`, `serviceIssuer`, `serviceId` | Exact signed machine subject, unprefixed client ID and enforced Service tuple from the approved named admission configuration |
+
+Set `CHECKOUT_WORKLOAD_CHECKPOINT`, `CHECKOUT_POLICY_BYTES` and
+`CHECKOUT_POLICY_RECEIPT` to the corresponding owner-only files. Keep them
+outside Git with the original binding and approval. Run the offline preview
+before obtaining a CI credential. Expect the reviewed package revision
+and the selected policy ID, version and digest.
+
+```bash
+uv run --locked --offline python -m scripts.named_checkout_run preview \
+  --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+  --workload-checkpoint "$CHECKOUT_WORKLOAD_CHECKPOINT" --lock "$CHECKOUT_RUN_LOCK" \
+  --approval "$CHECKOUT_RUN_APPROVAL" --k8s-root "$K8S_ROOT" \
+  --contracts-root "$CONTRACTS_ROOT" --policy-bytes "$CHECKOUT_POLICY_BYTES" \
+  --policy-receipt "$CHECKOUT_POLICY_RECEIPT"
+```
+
+Set `CHECKOUT_RUN_ATTEMPT` to an unused directory path in the owner-only
+handoff. Set `CHECKOUT_CI_BEARER_FILE` to a mode-0600 file provisioned through
+the approved dedicated CI credential delivery path. It contains only the
+short-lived bearer token. Keep the token out of command history and logs.
+The dedicated Kubernetes context needs read access to the `kube-system`
+namespace, the named Control Plane Application, its Deployment and selected
+registry ConfigMap. The laptop uses the approved Gateway CA, curl 8.4 or newer, and the bound
+loopback Gateway on port `18459`.
+
+Run the submission command once for the selection. It checks the current
+Application pins, immutable registry bytes and the Ready Control Plane
+Deployment before saving a private attempt. A valid acknowledgement
+identifies the Run. [Named CI admission]
+
+```bash
+(
+  set +x
+  uv run --locked --offline python -m scripts.named_checkout_run submit --execute \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --workload-checkpoint "$CHECKOUT_WORKLOAD_CHECKPOINT" --lock "$CHECKOUT_RUN_LOCK" \
+    --approval "$CHECKOUT_RUN_APPROVAL" --k8s-root "$K8S_ROOT" \
+    --contracts-root "$CONTRACTS_ROOT" --policy-bytes "$CHECKOUT_POLICY_BYTES" \
+    --policy-receipt "$CHECKOUT_POLICY_RECEIPT" --attempt "$CHECKOUT_RUN_ATTEMPT" \
+    --kubeconfig "$CHECKOUT_KUBECONFIG" --laptop-ca "$CHECKOUT_LAPTOP_CA" \
+    --ci-bearer-file "$CHECKOUT_CI_BEARER_FILE"
+)
+```
+
+## Verify and resume the original report
+
+Keep the same selection and attempt directory. The reader signs in at
+`https://console.checkout-439.test:18459` from the approved browser, with its
+usual verified Gateway CA and named reader's current Service grant. Open the
+acknowledged or independently correlated Run in the Console. For the copied
+verification command, use the approved local session handoff. The signed-in
+reader obtains their own `__Host-perfeng-session` value from the browser's
+cookie storage for that exact origin and puts only that value in the
+mode-0600 `CHECKOUT_CONSOLE_SESSION_FILE` outside Git. Keep that file with the
+reader, use it during the approved session, then remove the file and sign out.
+The command uses the same Console routes for scoped Run, registrations and
+download. [Named Console API]
+
+Leave `CHECKOUT_ORIGINAL_ATTEMPT_RECEIPT` unset for an acknowledged Run. If
+the acknowledgement is lost, give the Control Plane owner the private
+`attempt.json`. Have that owner independently correlate the accepted Run
+against retained idempotency, scoped CI binding and Run evidence. The owner
+provides a private JSON receipt at `CHECKOUT_ORIGINAL_ATTEMPT_RECEIPT` with
+the following fields.
+
+| Fields | Source |
+| --- | --- |
+| `schemaVersion`, `attemptSha256` | Version `1` and SHA-256 of the exact private `attempt.json` |
+| `idempotencyKey`, `requestSha256` | Same accepted key and request as the attempt. The SHA-256 covers the request serialized as UTF-8 JSON with sorted keys, compact separators, ASCII escapes and a final newline |
+| `ciIssuer`, `ciSubject`, `ciClientId`, `serviceIssuer`, `serviceId` | Independently observed original CI actor, caller (unprefixed client ID) and Service tuple |
+| `runId`, `createdAt`, `source`, `owner` | Confirmed Run ID, its creation timestamp with offset, independent evidence reference and accountable owner |
+
+If the owner cannot establish one original Run, keep the attempt unresolved.
+Resume only sends authenticated reads. It compares the confirmed Run's
+identity and creation time before using its evidence. [Original-attempt recovery]
+
+```bash
+(
+  set +x
+  uv run --locked --offline python -m scripts.named_checkout_run resume --execute \
+    --revision "$ENV_REVISION" --checkout-binding "$CHECKOUT_BINDING" \
+    --workload-checkpoint "$CHECKOUT_WORKLOAD_CHECKPOINT" --lock "$CHECKOUT_RUN_LOCK" \
+    --approval "$CHECKOUT_RUN_APPROVAL" --k8s-root "$K8S_ROOT" \
+    --contracts-root "$CONTRACTS_ROOT" --policy-bytes "$CHECKOUT_POLICY_BYTES" \
+    --policy-receipt "$CHECKOUT_POLICY_RECEIPT" --attempt "$CHECKOUT_RUN_ATTEMPT" \
+    --kubeconfig "$CHECKOUT_KUBECONFIG" --laptop-ca "$CHECKOUT_LAPTOP_CA" \
+    --console-session-file "$CHECKOUT_CONSOLE_SESSION_FILE" \
+    --original-attempt-receipt "${CHECKOUT_ORIGINAL_ATTEMPT_RECEIPT:-}"
+)
+```
+
+A verified Run returns the policy and original report identifiers, exact
+byte count and SHA-256, and the p95 observation. The private attempt retains
+the response registrations and original evidence. `MET` and `EXCEEDED` are
+decisive for the selected p95 rule. `UNRESOLVED` reports inconclusive evidence.
+After a denied or interrupted read, renew authorized Console access or restore
+the verified route and rerun `resume` with the original inputs. See
+[Named Run refusals](troubleshooting.md#named-checkout-run-and-report-refusals).
+
+## Repeat with the approved second policy
+
+Keep the first attempt, lock, owner approvals, receipt and exact bytes.
+Wait for the reviewed checkout-only package from [Packaging #78]. The second
+policy has its own version and changes the checkout p95 maximum. The
+registry profile, other rules, named images and chart stay fixed. Use the
+[existing conditional publication and readback
+procedure](policy-publication.md) through the approved named storage owner
+route if separately authorized. Use a create-only conditional write to the
+new version's key, followed by the same exact, bounded restricted read as
+in preparation. Use the reviewed new package revision, exact SHA-256 and
+byte count to obtain owner evidence for the new object and retain its bytes.
+
+Have Operations approve the separate immutable Deployment Lock for the same
+bound target and the new stored policy receipt. Manually sync the reviewed
+package under the existing Argo CD ownership boundary. Have the Control Plane
+owner update the matching private admission configuration with the new exact
+policy reference and verify a Ready rollout. Pass the second lock and
+private evidence into the same preview, submit and resume commands with an
+unused attempt path. Expect a distinct Run and original report tied to the
+second policy. A verdict change depends on the observation and the bounds.
+
+Restore the first selection's file paths and attempt path in the invocation
+of `resume`. Reauthenticate if needed. The first Run's report is read afresh
+from the same deployment and checked against its own policy and retained
+bytes. Verify the same digest, size and result after the second pass.
+
+The offline fixture uses a separate synthetic immutable package and lock for
+the second pass. Record live review and activation with the approved
+independent walkthrough in #439.
+
 `make verify` checks the book renderer, preparation order, checkpoints and
 resume commands against a fixture-owned loopback API and pinned kubectl. The
 fixture observes the intent record before submission, target and input
 refusals, accepted Jobs with missing acknowledgements, transfer and
-successful read-only resume without duplicate writes.
+successful read-only resume without duplicate writes. The named Run fixtures
+execute the copied Bash blocks against isolated verified HTTPS endpoints.
+They assert both pinned policy decisions, refused evidence and recovery, and
+an independent re-fetch of the first registered original after the next pass.
+The named chapter test also checks Bash syntax and registered Python command
+references.
 
 `make named-checkout-database-check` runs the rendered database Jobs and their
 TLS refusals with synthetic credentials and certificate trust on an internal
@@ -950,3 +1107,8 @@ sync and health observations. Record the independent authenticated journey in
 [native preparation review in #445]: https://github.com/stanimirivanov/perfeng-environment/pull/445
 [operator-book evidence in #427]: https://github.com/stanimirivanov/perfeng-environment/issues/427
 [fresh target in #443]: https://github.com/stanimirivanov/perfeng-environment/issues/443
+
+[named ci admission]: https://github.com/stanimirivanov/perfeng-control-plane/blob/1d031b227fd3828f910406e42e50c7986a0023b5/docs/named-checkout-admission.md
+[named console api]: https://github.com/stanimirivanov/perfeng-console/blob/b06f4a6f0e78eff696043b788b788d87344e3bdf/tools/server/run-routes.ts
+[original-attempt recovery]: https://github.com/stanimirivanov/perfeng-control-plane/issues/376
+[packaging #78]: https://github.com/stanimirivanov/perfeng-k8s/issues/78

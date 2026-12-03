@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import yaml
 
+from harness.command_routes import load_baseline
 from tests.named_checkout_book import (
     DATABASE_STEPS,
     GUIDE,
@@ -112,6 +114,22 @@ class NamedCheckoutBookTests(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_named_guide_python_commands_reference_registered_routes(self):
+        registered = load_baseline(ROOT)
+        for block in book_blocks("bash"):
+            for invocation in re.finditer(
+                r"\buv run --locked --offline python\s+(?:-m\s+)?([^\s\\]+)", block
+            ):
+                target = invocation[1]
+                if target == "-":
+                    # The existing inline rendering check has no registered module.
+                    self.assertIn("render-checkout-root", block)
+                    continue
+                path = target if target.endswith(".py") else target.replace(".", "/") + ".py"
+                with self.subTest(path=path):
+                    self.assertTrue((ROOT / path).is_file())
+                    self.assertIn(f"script:{path}", registered)
 
     def test_book_renderer_prepares_named_jobs_for_the_exact_revision(self):
         with tempfile.TemporaryDirectory() as temporary:
