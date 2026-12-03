@@ -293,15 +293,14 @@ is live read-only acceptance, not deployment or certificate provisioning.
 runs the preparation renderer with local Git objects, and checks the Job table
 against the rendered Jobs in preparation order. The command tests use
 the checksum-verified kubectl v1.35.0 Linux AMD64 binary, GNU `timeout`, and a
-fixture-owned loopback API and kubeconfig. They exercise the preflight, the
-immutable ConfigMap and all seven Jobs. A synthetic terminal Job response lets
-the fixture check the wait, matching Pod owner UID, image IDs and per-container
-log retrieval. An uncertain create sends one Job creation request and returns
-an error without a Job name or UID. The operator checks both the exit status
-and the identifiers before starting observation. A missing Job verifies that a
-failed wait stops the observation block. The Ubuntu validation job stages the
-pinned client and requires the loopback tests. Local runs report a skip when
-compatible tools are unavailable.
+fixture-owned loopback API and kubeconfig. They exercise target and foundation
+checks, ConfigMap creation, and the complete seven-Job preparation path. The
+fixture accepts a Job and drops the create response, then verifies that the
+pending journal blocks a duplicate and owner-confirmed resume uses only GET.
+It also covers failed local journal writes, exact datastore and Job identities,
+private handoff transfer, and TLS and policy refusals. The Ubuntu validation
+job stages the pinned client and requires the loopback tests. Local runs report a
+skip when compatible tools are unavailable.
 
 `make named-checkout-database-check` requires Linux AMD64 images, a local Docker
 engine and OpenSSL. Use the `--images` option on

@@ -43,6 +43,7 @@ RECEIPTS = {
     "argoSourceAccess": "argo-source-access.json",
 }
 CONTAINER_ID = re.compile(r"containerd://[0-9a-f]{64}")
+DAEMON_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}")
 MAX_RECORD_BYTES = 65536
 MAX_API_RESPONSE_BYTES = 1024 * 1024
 API_REQUEST_SECONDS = 5
@@ -70,6 +71,7 @@ class Approval:
     receipt_digests: dict[str, str]
     profile: dict[str, Any]
     repo_server: RepoServerIdentity
+    daemon_id: str
 
     def checkpoint(self) -> dict[str, Any]:
         return {
@@ -257,13 +259,24 @@ def approved_inputs(
         approved_receipt("argoSourceAccess"), source_identity, source_pairs(root)
     )
     return Approval(
-        binding, revision, lock_sha, binding_sha, dict(digests), profile["cluster"], server
+        binding,
+        revision,
+        lock_sha,
+        binding_sha,
+        dict(digests),
+        profile["cluster"],
+        server,
+        string(bootstrap.get("daemonId"), DAEMON_ID, "approved Docker daemon ID"),
     )
+
+
+def authority_bytes(authority: str) -> bytes:
+    return base64.b64decode("".join(authority.split()), validate=True)
 
 
 def selected_credentials(
     path: Path, binding: CheckoutBinding
-) -> tuple[ssl.SSLContext, dict[str, str]]:
+) -> tuple[ssl.SSLContext, dict[str, str], bytes]:
     """Load only the explicit context and its static, TLS-verified credentials."""
     try:
         if not path.is_file() or path.absolute() != path.resolve(strict=True):
@@ -292,7 +305,7 @@ def selected_credentials(
 
     trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     try:
-        ca = base64.b64decode("".join(authority.split()), validate=True)
+        ca = authority_bytes(authority)
         trust.load_verify_locations(
             cadata=ca.decode("ascii") if b"-----BEGIN CERTIFICATE-----" in ca else ca
         )
@@ -303,7 +316,7 @@ def selected_credentials(
     if token is not None:
         if not re.fullmatch(r"[!-~]+", token):
             raise ValueError("Invalid embedded checkout bearer token")
-        return trust, {"Authorization": f"Bearer {token}"}
+        return trust, {"Authorization": f"Bearer {token}"}, ca
 
     # SSLContext loads the certificate and key from private files and keeps them in memory.
     try:
@@ -314,20 +327,43 @@ def selected_credentials(
             trust.load_cert_chain(certificate.name, key.name, password=b"")
     except (OSError, ValueError):
         raise ValueError("Invalid embedded checkout client certificate or key") from None
-    return trust, {}
+    return trust, {}, ca
 
 
 class LiveReads:
-    """Use fixed API GETs against one TLS-verified snapshot of the approved context."""
+    """Use one TLS-verified snapshot of the approved context for API observations."""
 
     def __init__(self, path: Path, binding: CheckoutBinding):
-        self.trust, self.headers = selected_credentials(path, binding)
+        self.trust, self.headers, self.authority = selected_credentials(path, binding)
         endpoint = urlsplit(binding.api_server)
         self.host = endpoint.hostname
         self.port = endpoint.port
         self.deadline = time.monotonic() + API_VERIFICATION_SECONDS
 
     def get(self, path: str, label: str) -> bytes:
+        return self._request("GET", path, label, expected_status=200)
+
+    def create_job(self, namespace: str, manifest: bytes) -> bytes:
+        """Send one native Job create using the same bound TLS context as preflight."""
+        if namespace not in {"perf-platform", "perf-generators"}:
+            raise ValueError("Preparation Job namespace is outside the named install")
+        return self._request(
+            "POST",
+            f"/apis/batch/v1/namespaces/{namespace}/jobs",
+            "the reviewed preparation Job create response",
+            expected_status=201,
+            body=manifest,
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        label: str,
+        *,
+        expected_status: int,
+        body: bytes | None = None,
+    ) -> bytes:
         deadline = min(self.deadline, time.monotonic() + API_REQUEST_SECONDS)
 
         def remaining() -> float:
@@ -357,9 +393,12 @@ class LiveReads:
                     timer = threading.Timer(remaining(), interrupt)
                     timer.start()
                     try:
-                        connection.request("GET", path, headers=self.headers)
+                        headers = self.headers
+                        if body is not None:
+                            headers = headers | {"Content-Type": "application/json"}
+                        connection.request(method, path, body=body, headers=headers)
                         with connection.getresponse() as response:
-                            if response.status != 200:
+                            if response.status != expected_status:
                                 raise ValueError(message)
                             raw = response.read(MAX_API_RESPONSE_BYTES + 1)
                             remaining()
@@ -570,7 +609,11 @@ def verify_live_identity(kube: LiveReads, binding: CheckoutBinding) -> None:
 
 def verify_live(path: Path, approval: Approval) -> None:
     """Confirm current target, topology, Argo CD readiness and receipt applicability."""
-    kube = LiveReads(path, approval.binding)
+    verify_observations(LiveReads(path, approval.binding), approval)
+
+
+def verify_observations(kube: LiveReads, approval: Approval) -> None:
+    """Recheck substrate with the dedicated API connection inputs used by the stage."""
     verify_live_identity(kube, approval.binding)
     if kube.get("/readyz", "Kubernetes API readiness").strip() != b"ok":
         raise ValueError("The checkout Kubernetes API is not Ready")

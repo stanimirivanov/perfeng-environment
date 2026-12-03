@@ -9,12 +9,13 @@ import ssl
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 
 from tests.named_checkout_book import LOCK, ROOT, book_blocks, git, run_bash
-from tests.named_checkout_kube_api import NAMESPACE, UID, FixtureResponses, kubernetes_api
+from tests.named_checkout_kube_api import NAMESPACE, UID, FixtureResponses, Request, kubernetes_api
 
 REGISTRATION = "perfeng/checkout-439"
 CLUSTER = "perfeng-checkout-439"
@@ -273,7 +274,15 @@ def approved_inputs(private: Path, endpoint: str) -> dict[str, str]:
 
 class NamedInstallBookTests(unittest.TestCase):
     @contextmanager
-    def fixture(self, *, redirects: dict[str, str] | None = None, mutual_tls: bool = False):
+    def fixture(
+        self,
+        *,
+        redirects: dict[str, str] | None = None,
+        mutual_tls: bool = False,
+        uncertain_create: bool = False,
+        before_job_create: Callable[[dict], None] | None = None,
+        before_get: Callable[[Request], None] | None = None,
+    ):
         if not shutil.which("openssl"):
             reason = "named install requires OpenSSL for fixture-owned HTTPS"
             if os.environ.get("PERFENG_REQUIRE_NAMED_CHECKOUT_PREFLIGHT") == "1":
@@ -321,6 +330,9 @@ class NamedInstallBookTests(unittest.TestCase):
             with kubernetes_api(
                 tls=tls,
                 responses=responses,
+                uncertain_create=uncertain_create,
+                before_job_create=before_job_create,
+                before_get=before_get,
                 redirects=redirects,
                 expected_bearer=None if mutual_tls else FIXTURE_TOKEN,
             ) as (endpoint, requests):

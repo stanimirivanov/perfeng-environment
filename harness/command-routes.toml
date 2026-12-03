@@ -526,8 +526,8 @@ definition = "sha256:928ee2aaf1e58bbd503a6dac20e9a0b0425e8f2bb3688a607f7efeb6340
 [[routes]]
 id = "script:scripts/named_install.py"
 owner = "Environment operations"
-purpose = "Preview and verify the named install substrate with an approved binding and read-only resume checks."
-definition = "sha256:6c6c6d71914628af6d9fadcbe191366651eaad079cc1f28d8711ae49abbca1c3"
+purpose = "Verify the named install substrate and preparation checkpoints, and explicitly submit or resolve reviewed preparation Jobs."
+definition = "sha256:bdb5634b87366d10bc409843d70d6250f9248aecb456dcec65e4100a1307ccd5"
 
 [[routes]]
 id = "script:scripts/native_connectivity.py"
