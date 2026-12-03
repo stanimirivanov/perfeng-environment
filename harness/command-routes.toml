@@ -690,7 +690,7 @@ definition = "sha256:a5d1b6ffe5f5d612980f658aedeedea08ee6a0fc6d97d036ed80aeda1ee
 id = "script:tests/integration/cloudnativepg_checkout_kind.py"
 owner = "Environment GitOps"
 purpose = "Observe live checkout wave order and compare retained database, storage and workload identities."
-definition = "sha256:b0690888f4de804597807b37cb1b563dc2dbc466ea0bfad031e1f73e810bd200"
+definition = "sha256:9e745510c08d62985ac5304092d1abc8024a65b45d3c47f1bd055db5d789322b"
 
 
 [[routes]]

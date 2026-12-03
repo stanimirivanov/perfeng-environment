@@ -1,8 +1,8 @@
 {
   "profile": "kind-perfeng-checkout",
-  "clusterName": "perfeng-checkout-cnpg-449",
+  "clusterName": "perfeng-checkout-cnpg-449-qual",
   "disposable": true,
   "providerPin": "deployments/cloudnativepg-checkout-infrastructure.json",
-  "httpsPort": 18469,
+  "httpsPort": 18471,
   "databaseCapability": true
 }

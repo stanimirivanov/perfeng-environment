@@ -63,3 +63,10 @@ class CandidateChartTests(unittest.TestCase):
             self.assertEqual(
                 bool(provisioner), name in {"checkout-keycloak-database", "checkout-control-roles"}
             )
+        keycloak_volumes = resources["perfeng-cloudnativepg-keycloak"]["spec"]["template"]["spec"][
+            "volumes"
+        ]
+        realm = next(volume["secret"] for volume in keycloak_volumes if volume["name"] == "realm")
+        self.assertEqual(
+            realm["items"], [{"key": "checkout-realm.json", "path": "perfeng-realm.json"}]
+        )

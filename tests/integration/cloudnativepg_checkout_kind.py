@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.cloudnativepg_sync_manifests import APP, ARGO_NS, PLATFORM_NS, RUN_ID, RUN_INFO
+from scripts.cloudnativepg_sync_target import ROOT
 
 HOOKS = (
     "checkout-sql-probe",
@@ -22,7 +23,6 @@ HOOKS = (
     "checkout-issuer-discovery",
 )
 CLUSTER = "perfeng-checkout-db"
-CONTEXT = "kind-perfeng-checkout-cnpg-449"
 KEYCLOAK = "perfeng-cloudnativepg-keycloak"
 SNAPSHOT = """
 BEGIN READ ONLY;
@@ -54,8 +54,12 @@ class Observation:
     def __init__(self, kubeconfig: Path, approval: Path) -> None:
         self.approval = json.loads(approval.read_text(encoding="utf-8"))
         self.run_id = self.approval["runId"]
+        declaration = json.loads((ROOT / "targets/cloudnativepg-checkout.json").read_bytes())
+        context = f"kind-{declaration['clusterName']}"
         require(
-            self.approval.get("context") == CONTEXT and bool(RUN_ID.fullmatch(self.run_id)),
+            declaration.get("disposable") is True
+            and self.approval.get("context") == context
+            and bool(RUN_ID.fullmatch(self.run_id)),
             "Fixture requires the dedicated disposable checkout and an approved run ID",
         )
         self.command = [
@@ -63,7 +67,7 @@ class Observation:
             "--kubeconfig",
             str(kubeconfig.resolve(strict=True)),
             "--context",
-            CONTEXT,
+            context,
             "--request-timeout=15s",
         ]
         config = json.loads(self.kube("config", "view", "--minify", "-o", "json"))

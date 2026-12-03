@@ -115,7 +115,7 @@ spec:
             defaultMode: 0440
             items:
               - key: checkout-realm.json
-                path: checkout-realm.json
+                path: perfeng-realm.json
         - name: postgres-trust
           configMap:
             name: perfeng-cloudnativepg-postgres-ca
