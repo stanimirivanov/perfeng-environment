@@ -449,7 +449,7 @@ definition = "sha256:9a51a30028a2301a9fee18044da8cdcd95768fd1422358a3c6f4a3eb82d
 id = "script:scripts/control_plane_release.py"
 owner = "Control-plane operations"
 purpose = "Validate the immutable local control-plane deployment selection."
-definition = "sha256:45ed99d15d3d01017145592319b60038c425c4aa96362e1e5c8f7a0251047dc5"
+definition = "sha256:7786188acabf734c43156971a353d4bab4ee04c85047e05b002897807c78fc1c"
 
 [[routes]]
 id = "script:scripts/control_plane_runtime.py"
@@ -522,6 +522,12 @@ id = "script:scripts/kubernetes_benchmark.py"
 owner = "Kubernetes benchmark acceptance"
 purpose = "Preview or explicitly collect read-only local Kubernetes benchmark qualification."
 definition = "sha256:928ee2aaf1e58bbd503a6dac20e9a0b0425e8f2bb3688a607f7efeb63404595c"
+
+[[routes]]
+id = "script:scripts/named_checkout_run.py"
+owner = "Environment operations"
+purpose = "Preview the approved named policy, submit one CI Run and resume verified original-report reads through Console."
+definition = "sha256:406166e01b845fa118f6786da268db41e6b6f263f2b9754dcd326acfaa6bd952"
 
 [[routes]]
 id = "script:scripts/named_console_owner.py"
@@ -1476,8 +1482,8 @@ definition = "sha256:113830dd7317f253593bbecb0b86843932b1be7721d019e4a34dceb6b75
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-3"
 owner = "CI checkout and trust"
-purpose = "Check out the reviewed perfeng-contracts source."
-definition = "sha256:5846a60ca1daac744e3cfe2f69b8569585b9ad9b262b76c47f210322622eed2e"
+purpose = "Check out the reviewed perfeng-contracts source and the pinned named report schemas."
+definition = "sha256:f9dbbf14a150242f013aef9f30ddb18c3ace82d654770c663fbef2673d624a8c"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-4"

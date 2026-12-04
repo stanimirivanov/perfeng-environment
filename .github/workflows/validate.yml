@@ -36,6 +36,7 @@ jobs:
           ref: 3b86afa18b468d831c7c2c176618180db18b2764
           path: perfeng-contracts
           persist-credentials: false
+          fetch-depth: 0 # Include the named report verifier’s reviewed Contracts 0.13.0 schemas.
       - name: Check out pinned control-plane deployment source
         if: runner.os == 'Linux'
         uses: actions/checkout@v7

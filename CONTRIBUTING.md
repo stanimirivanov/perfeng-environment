@@ -224,6 +224,15 @@ scope and the authority granted by the owner.
 - Live acceptance is run only when the issue requires it or the owner asks for
   it; successful unit tests do not imply live-cluster acceptance.
 
+## Review executable operator documentation
+
+Reviewers require new operator commands and changes to existing production
+steps in the named checkout chapter to use registered Environment commands
+for evidence checks, decisions and recovery. Keep the copied Bash blocks
+focused on inputs and invocations. Exercise changed blocks through the
+public command in the offline fixtures and check the matching troubleshooting
+guidance. Check Bash syntax and command references with the named book tests.
+
 ## Verification and constrained environments
 
 A contributor MUST run every applicable required check supported by the current
