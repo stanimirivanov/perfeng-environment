@@ -1,4 +1,4 @@
-# ADR 0080 — Transfer installation and upgrade ownership to Perfeng Deploy
+# ADR 0080: Transfer installation and upgrade ownership to Perfeng Deploy
 
 - Status: Accepted
 - Date: 2026-12-04
