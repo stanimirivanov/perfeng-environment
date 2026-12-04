@@ -18,7 +18,7 @@
 
 This roadmap spans `perfeng-contracts`, `perfeng-control-plane`,
 `perfeng-analysis`, `perfeng-k6`, `perfeng-playwright`, `perfeng-k8s` and
-`perfeng-environment`, plus the project-neutral `k8s-infrastructure` repository
+`perfeng-environment` and `perfeng-deploy`, plus the project-neutral `k8s-infrastructure` repository
 during extraction and integration. Component repositories link here and keep
 only their local implementation and operating instructions.
 
@@ -243,6 +243,12 @@ Planned outcomes:
 Minimal service metrics may be added earlier when required to operate a
 deployment. Broad correlation remains here so observability does not block the
 first working decision loops.
+
+### Named checkout deployment
+
+Perfeng Deploy owns the delivery plan under M05. The workstream proceeds through root-cause review, publication of a verifiable release, guarded root activation, stateful preparation and recovery, cold rehearsal of the shipped procedure, and independent acceptance. The first production slice ends when the released root has reconciled on a fresh registered target and demonstrated safe resume and refusal. Existing deployment paths transfer one operation at a time after qualification.
+
+The independent installer hands the ready target from [#443](https://github.com/stanimirivanov/perfeng-environment/issues/443) to [#439](https://github.com/stanimirivanov/perfeng-environment/issues/439) for the first live Run and original report. Policy B is a separate promotion milestone gated by the baseline Run, [Packaging #78](https://github.com/stanimirivanov/perfeng-k8s/issues/78) and its approved selection. [Deployment decision](../adr/0080-transfer-deployment-distribution.md) · [Detailed exits, dependencies and next work](https://github.com/stanimirivanov/perfeng-deploy/blob/main/tasks/plan.md)
 
 ## M06 — Production Readiness
 

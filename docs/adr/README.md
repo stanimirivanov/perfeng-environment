@@ -176,3 +176,4 @@ How will the assumptions and consequences be verified?
 | [0077](0077-separate-harness-execution-from-command-route-review.md) | Accepted | Keep harness dispatch authority separate from review of callable command routes. |
 | [0078](0078-patch-native-gateway-serving-dependencies.md) | Proposed | Require Go 1.27.4 and patched dependencies for audited gateway serving builds. |
 | [0079](0079-bind-named-install-checkpoints.md) | Proposed | Bind named install verification and resume to approved deployment, target and owner evidence. |
+| [0080](0080-transfer-deployment-distribution.md) | Accepted | Assign deployment releases and installation qualification to Perfeng Deploy with per-target cutover. |

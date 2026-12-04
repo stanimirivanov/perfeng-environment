@@ -22,16 +22,16 @@ Single context with a root glossary and ADRs in `docs/adr/`. See [domain docs](d
 ## Repository responsibility
 
 `perfeng-environment` owns workspace composition, local development
-environments, declarative deployment selection, environment validation and
-operator-facing local workflows. It does not own component implementation,
+environments, the shared roadmap and legacy deployment paths awaiting cutover. It does not own component implementation,
 published data contracts, runner behavior or statistical analysis.
 
 - Component behavior belongs in its component repository.
 - Perfeng cross-repository contracts belong in `perfeng-contracts`; Argus and
   Argus SRE publish their own contracts. Workspace membership does not transfer
   product or deployment ownership.
-- Kubernetes workload packaging belongs in `perfeng-k8s`; environment-specific
-  selection and composition belong here.
+- Kubernetes workload packaging belongs in `perfeng-k8s`. Route new distribution,
+  target selection and operator qualification to `perfeng-deploy`. Follow
+  [ADR 0080](docs/adr/0080-transfer-deployment-distribution.md) for legacy paths.
 - Credentials, generated receipts and machine-specific state MUST remain
   outside Git.
 
