@@ -2329,6 +2329,8 @@ inside the handoff. [Preparation guide](named-checkout-preview.md#verify-named-f
 
 ### Named install workload readiness refusals
 
+- For a Console image pull failure, verify the worker can reach GHCR and pull
+  the public Console image at the digest selected by the release.
 - For a missing or changed preparation record, compare its exact digest and
   seven Job results with the approved handoff and workload approval. Preserve
   the journal, approvals and completed records. Get a fresh completed

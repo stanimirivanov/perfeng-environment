@@ -671,7 +671,7 @@ def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
             actual_source = spec["source"]
             if workload == "console" and isinstance(actual_source, dict):
                 actual_source = actual_source.copy()
-                validate_named_console_mount_patch(actual_source.pop("kustomize", None))
+                validate_named_console_pod_patch(actual_source.pop("kustomize", None))
             if actual_source != source:
                 raise ValueError(f"Invalid named checkout native source {workload}")
         source_file = NAMED_CHECKOUT_NATIVE[workload]
@@ -727,9 +727,9 @@ def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
     return (*paths, *(f"{directory}/{name}" for name in ("kustomization.yaml", *resources)))
 
 
-def validate_named_console_mount_patch(kustomize: Any) -> None:
-    """Require the Console image to receive regular files from the projected volume."""
-    message = "Invalid named checkout Console file mount patch"
+def validate_named_console_pod_patch(kustomize: Any) -> None:
+    """Require file mounts and anonymous image pulls for the public Console."""
+    message = "Invalid named checkout Console Pod patch"
     try:
         patch = kustomize["patches"][0]["patch"]
         if not isinstance(patch, str):
@@ -766,7 +766,8 @@ def validate_named_console_mount_patch(kustomize: Any) -> None:
                 }
                 for filename in files
             ],
-        }
+        },
+        {"op": "remove", "path": "/spec/template/spec/imagePullSecrets"},
     ]
     if kustomize != {"patches": [{"target": target, "patch": patch}]} or json.dumps(
         operations, sort_keys=True

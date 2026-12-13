@@ -1,5 +1,6 @@
 """Offline render contracts for the reviewed named checkout selection."""
 
+import json
 import shutil
 import sys
 import tempfile
@@ -298,20 +299,24 @@ class NamedCheckoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid named checkout Console Deployment"):
             self.render()
 
-    def test_console_requires_the_reviewed_file_mount_patch(self) -> None:
+    def test_console_requires_file_mounts_and_removal_of_the_pull_secret(self) -> None:
         path = GRAPH / "console-application.yaml"
         application = yaml.safe_load((self.root / path).read_text())
         source = application["spec"]["source"]
         patches = source.pop("kustomize")["patches"]
         patch = patches[0]["patch"]
-        for change in (None, patch.replace("true", "false"), patch.replace("true", "1")):
+        mounts_only = [op for op in json.loads(patch) if op["path"].endswith("/volumeMounts")]
+        for change in (
+            None,
+            json.dumps(mounts_only),
+            patch.replace("true", "false"),
+            patch.replace("true", "1"),
+        ):
             with self.subTest(patch=change):
                 if change is not None:
                     source["kustomize"] = {"patches": [{**patches[0], "patch": change}]}
                 changed = yaml.safe_dump(application)
                 (self.root / path).write_text(changed)
                 self.reviewed[path.as_posix()] = changed.encode()
-                with self.assertRaisesRegex(
-                    ValueError, "Invalid named checkout Console file mount patch"
-                ):
+                with self.assertRaisesRegex(ValueError, "Invalid named checkout Console Pod patch"):
                     self.render()

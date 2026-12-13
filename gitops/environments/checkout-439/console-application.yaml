@@ -34,7 +34,8 @@ spec:
                 {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/issuer-ca.pem", "subPath": "issuer-ca.pem", "readOnly": true},
                 {"name": "named-inputs", "mountPath": "/run/perfeng-secrets/control-plane-ca.pem", "subPath": "control-plane-ca.pem", "readOnly": true}
               ]
-            }
+            },
+            {"op": "remove", "path": "/spec/template/spec/imagePullSecrets"}
           ]
   destination:
     server: https://kubernetes.default.svc
