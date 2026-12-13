@@ -16,7 +16,6 @@ from .control_plane_release import CLUSTER_UID, ROOT, git, revision_reader, stri
 from .named_install_foundations import metadata_of, owned_by, verify_application, verify_endpoints
 from .named_install_jobs import DEFAULT_TOLERATIONS, POD_NAME, remove_defaults
 from .named_install_substrate import CONTAINER_ID, Approval, LiveReads, ready, require_fields
-from .workspace import unique_object
 
 GRAPH = gitops.NAMED_CHECKOUT_DIRECTORY
 WORKLOADS = ("keycloak", "control-plane", "sample-sut", "console")
@@ -69,6 +68,27 @@ def helm_resources(source: dict, root: Path, namespace: str) -> list[dict]:
     return list(yaml.safe_load_all(rendered.stdout))
 
 
+def render_console(source: dict, manifest: bytes, kustomization: bytes) -> list[dict]:
+    """Apply the reviewed Application patches to the pinned Console resources."""
+    with tempfile.TemporaryDirectory(prefix="named-console-") as directory:
+        root = Path(directory)
+        (root / gitops.NAMED_CHECKOUT_NATIVE["console"]).write_bytes(manifest)
+        config = yaml.safe_load(kustomization)
+        config["patches"] = source["kustomize"]["patches"]
+        (root / "kustomization.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+        try:
+            rendered = subprocess.run(
+                ["kubectl", "kustomize", directory],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15,
+            )
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            raise ValueError("Cannot render the pinned Console workload with Kustomize") from None
+    return list(yaml.safe_load_all(rendered.stdout))
+
+
 def selected_resources(revision: str, k8s_root: Path) -> WorkloadSelection:
     """Read workloads from the same Git objects Argo CD is configured to sync."""
     read = revision_reader(ROOT, gitops.REPOSITORY_URL, revision)
@@ -87,19 +107,18 @@ def selected_resources(revision: str, k8s_root: Path) -> WorkloadSelection:
         else:
             native = revision_reader(ROOT, source["repoURL"], source["targetRevision"])
             filename = gitops.NAMED_CHECKOUT_NATIVE[name]
-            objects = list(yaml.safe_load_all(native(f"{source['path']}/{filename}")))
+            manifest = native(f"{source['path']}/{filename}")
+            if name == "console":
+                objects = render_console(
+                    source, manifest, native(f"{source['path']}/kustomization.yaml")
+                )
+            else:
+                objects = list(yaml.safe_load_all(manifest))
         if name == "https":
             gateway = objects
             continue
         [deployment] = [obj for obj in objects if obj["kind"] == "Deployment"]
         [service] = [obj for obj in objects if obj["kind"] == "Service"]
-        if name == "console":
-            [operation] = json.loads(
-                source["kustomize"]["patches"][0]["patch"], object_pairs_hook=unique_object
-            )
-            deployment["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] = operation[
-                "value"
-            ]
         workloads[name] = (deployment, service)
     return applications, workloads, gateway
 

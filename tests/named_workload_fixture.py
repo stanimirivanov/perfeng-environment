@@ -52,6 +52,15 @@ def workload_objects(private, env, app):
     source = spec["sources"][0] if "sources" in spec else spec["source"]
     if "helm" not in source:
         path = ROOT / source["path"]
+        if "kustomize" in source:
+            overlay = private / "console-render"
+            shutil.copytree(path, overlay)
+            config_path = overlay / "kustomization.yaml"
+            config = yaml.safe_load(config_path.read_bytes())
+            config.update(source["kustomize"])
+            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            rendered = subprocess.check_output(["kubectl", "kustomize", overlay], timeout=15)
+            return list(yaml.safe_load_all(rendered))
         [manifest] = [item for item in path.glob("*.yaml") if item.name != "kustomization.yaml"]
         return list(yaml.safe_load_all(manifest.read_bytes()))
 
@@ -165,9 +174,6 @@ def add_workloads(private, env, responses, app_uids, ca):
             ),
         }
         template = deployment["spec"]["template"]
-        if workload == "console":
-            [operation] = json.loads(app["spec"]["source"]["kustomize"]["patches"][0]["patch"])
-            template["spec"]["containers"][0]["volumeMounts"] = operation["value"]
         default_workload_template(template["spec"])
         replica_set = resource(
             "ReplicaSet",
@@ -526,6 +532,7 @@ https.get = (url, options, response) => {
     kubectl.write_text(
         """#!/bin/sh
 set -eu
+if [ "$1" = kustomize ]; then exec "$FIXTURE_REAL_KUBECTL" "$@"; fi
 test "$1" = --kubeconfig
 cmp -s "$2" "$CHECKOUT_KUBECONFIG"
 test "$3" = --context && test "$4" = kind-perfeng-checkout-439
@@ -539,6 +546,7 @@ NODE_OPTIONS="--require=$FIXTURE_NODE_PRELOAD" exec node - "$FIXTURE_GATEWAY_PRI
     )
     kubectl.chmod(0o700)
     return {
+        "FIXTURE_REAL_KUBECTL": str(shutil.which("kubectl") or ""),
         "FIXTURE_EXECUTED": str(private / "executed"),
         "FIXTURE_GATEWAY_CA": str(private / "gateway.pem"),
         "FIXTURE_ISSUER_CA": str(private / "gateway.pem"),

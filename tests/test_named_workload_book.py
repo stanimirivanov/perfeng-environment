@@ -224,6 +224,7 @@ class NamedWorkloadBookTests(unittest.TestCase):
                 approval.update(laptopCASha256=ca_sha)
                 write_json(Path(env["CHECKOUT_WORKLOAD_APPROVAL"]), approval)
                 pod = add_workloads(private, env, responses, approval["applications"], ca)
+                self.assertNotIn("imagePullSecrets", pod["spec"])
                 env |= owner_exec_fixture(private, private / "tools", port)
                 env["FIXTURE_CONSOLE_POD"] = pod["metadata"]["name"]
                 owner_executed = Path(env["FIXTURE_EXECUTED"])
