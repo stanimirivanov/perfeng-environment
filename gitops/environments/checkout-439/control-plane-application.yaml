@@ -11,7 +11,7 @@ spec:
   project: perfeng-checkout-439
   sources:
   - repoURL: https://github.com/stanimirivanov/perfeng-k8s.git
-    targetRevision: 8678185529e58226663d6d253b19c9423fed6e4e
+    targetRevision: 5a57925f573977500c7ff9c21c51f921efdf325d
     path: charts/control-plane
     helm:
       releaseName: control-plane
@@ -22,7 +22,7 @@ spec:
         runtimeConfigMap: perfeng-control-plane-runtime-315a2eede8ff
         runtimeSecret: perfeng-control-plane-runtime
         authenticationSecret: perfeng-control-plane-authentication
-        registryConfigMap: perfeng-runtime-registry-d6419600a209
+        registryConfigMap: perfeng-runtime-registry-39853dea6c97
         namedCheckoutSecret: perfeng-checkout-439-named-admission
         postgresTrustConfigMap: perfeng-checkout-439-postgres-ca
         registryItems:
@@ -38,8 +38,8 @@ spec:
           path: registry.json
         httpPort: 8080
   - repoURL: https://github.com/stanimirivanov/perfeng-k8s.git
-    targetRevision: 8678185529e58226663d6d253b19c9423fed6e4e
-    path: packages/runtime-inputs/local-kind-checkout-1.1.0
+    targetRevision: 5a57925f573977500c7ff9c21c51f921efdf325d
+    path: packages/runtime-inputs/local-kind-checkout-1.1.1
   destination:
     server: https://kubernetes.default.svc
     namespace: perf-platform

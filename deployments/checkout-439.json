@@ -7,27 +7,27 @@
   },
   "deployment": {
     "repository": "https://github.com/stanimirivanov/perfeng-k8s.git",
-    "revision": "8678185529e58226663d6d253b19c9423fed6e4e",
+    "revision": "5a57925f573977500c7ff9c21c51f921efdf325d",
     "chart": {
       "path": "charts/control-plane",
       "version": "0.5.0"
     },
     "runtimeBundle": {
-      "path": "bundles/local-kind-checkout/1.1.0",
-      "version": "1.1.0",
+      "path": "bundles/local-kind-checkout/1.1.1",
+      "version": "1.1.1",
       "contractsVersion": "registry",
       "entryContractsVersions": [
         "0.13.0"
       ]
     },
     "runtimePackage": {
-      "path": "packages/runtime-inputs/local-kind-checkout-1.1.0",
-      "version": "1.1.0",
-      "provenanceRevision": "4bea55410b473524f842d55ba3944c484a935f39"
+      "path": "packages/runtime-inputs/local-kind-checkout-1.1.1",
+      "version": "1.1.1",
+      "provenanceRevision": "ddf30f7b82df3467c5ba7b0a308fe7a08970e70b"
     },
     "runtimeResources": {
       "runtimeConfigMap": "perfeng-control-plane-runtime-315a2eede8ff",
-      "registryConfigMap": "perfeng-runtime-registry-d6419600a209"
+      "registryConfigMap": "perfeng-runtime-registry-39853dea6c97"
     }
   },
   "infrastructure": {

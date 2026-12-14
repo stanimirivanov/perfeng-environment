@@ -42,7 +42,7 @@ APPROVAL_FIELDS = (
 PLATFORM_JOBS = "/apis/batch/v1/namespaces/perf-platform/jobs"
 DB_ENDPOINT = "postgres.perf-platform.svc.cluster.local:5432"
 POLICY_SHA256 = "e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1"
-POLICY_REVISION = "8678185529e58226663d6d253b19c9423fed6e4e"
+POLICY_REVISION = "5a57925f573977500c7ff9c21c51f921efdf325d"
 
 
 def sha(path) -> str:
@@ -809,7 +809,7 @@ class NamedPreparationBookTests(unittest.TestCase):
                     "-C",
                     env["K8S_ROOT"],
                     "show",
-                    f"{POLICY_REVISION}:bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json",
+                    f"{POLICY_REVISION}:bundles/local-kind-checkout/1.1.1/policies/checkout-smoke.json",
                 ],
                 timeout=10,
             )
