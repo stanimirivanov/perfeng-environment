@@ -27,11 +27,11 @@ network staging. The release verifier reads Git objects at the pinned revisions.
 
 | Input | Reviewed selection |
 | --- | --- |
-| Deployment Lock | [`checkout-439.json`](../deployments/checkout-439.json), SHA-256 `3d794dfc4a23a64b03a3cb07b7de1025b70bafa70f53e62a56f2a7694c866a69` |
+| Deployment Lock | [`checkout-439.json`](../deployments/checkout-439.json), SHA-256 `059625227ce8d5c8c7ef21108e7711f26298dc04e7ed649d39e59bfed7e1419b` |
 | Infrastructure | [`kind-perfeng-checkout`](https://github.com/stanimirivanov/k8s-infrastructure/blob/e0d3cfa938b0d408e149345185582f811c57ec90/docs/registered-kind-targets.md#qualify-the-perfeng-checkout-profile) at `e0d3cfa938b0d408e149345185582f811c57ec90`. The disposable declaration proposes HTTPS port `18459`. |
 | Control Plane | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7`. [Qualification receipt](https://github.com/stanimirivanov/perfeng-control-plane/issues/384#issuecomment-7329989515) |
 | Console | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-console@sha256:e0b8fea288ae665da8b3e0aeefd699e5a6eb963b453b5e019b461dc3b66dd3e0`. [Publication receipt](https://github.com/stanimirivanov/perfeng-console/actions/runs/46849993163/attempts/1) |
-| Packaging | Deployment `8678185529e58226663d6d253b19c9423fed6e4e`, chart 0.5.0, bundle and package 1.1.0, provenance `4bea55410b473524f842d55ba3944c484a935f39`. Both revisions are reachable from `qualification/checkout-384`. [Review and source retention](https://github.com/stanimirivanov/perfeng-k8s/blob/69bedefa19936ee21122fdb42a9566c45f8796b0/docs/runtime-input-package.md) |
+| Packaging | Deployment `5a57925f573977500c7ff9c21c51f921efdf325d`, chart 0.5.0, bundle and package 1.1.1, provenance `ddf30f7b82df3467c5ba7b0a308fe7a08970e70b`. [Packaging review](https://github.com/stanimirivanov/perfeng-k8s/pull/83) |
 
 The named PostgreSQL chart and access rules, Keycloak, HTTPS routes and
 Console use Environment commit `d61a0724bbd682a790c49a80ed1392821ecdca6a`.
@@ -80,7 +80,7 @@ The following block exits on the first failure and removes its temporary files.
 (
   set -euo pipefail
   printf '%s\n' \
-    '3d794dfc4a23a64b03a3cb07b7de1025b70bafa70f53e62a56f2a7694c866a69  deployments/checkout-439.json' |
+    '059625227ce8d5c8c7ef21108e7711f26298dc04e7ed649d39e59bfed7e1419b  deployments/checkout-439.json' |
     sha256sum --check
   test "$(git rev-parse HEAD)" = "$ENV_REVISION"
   test -z "$(git status --porcelain --untracked-files=no)"
@@ -92,13 +92,13 @@ The following block exits on the first failure and removes its temporary files.
   preview=$(mktemp -d)
   trap 'rm -rf -- "$preview"' EXIT
   graph=gitops/environments/checkout-439
-  package=packages/runtime-inputs/local-kind-checkout-1.1.0
+  package=packages/runtime-inputs/local-kind-checkout-1.1.1
   uv run --locked --offline python scripts/gitops.py render-checkout-root \
     --named-checkout --revision "$ENV_REVISION" | tee "$preview/root.yaml"
   kubectl kustomize "$graph" | tee "$preview/children.yaml"
 
   mkdir "$preview/packaging" "$preview/native"
-  git -C "$K8S_ROOT" archive 8678185529e58226663d6d253b19c9423fed6e4e \
+  git -C "$K8S_ROOT" archive 5a57925f573977500c7ff9c21c51f921efdf325d \
     charts/control-plane "$package" | tar -xf - -C "$preview/packaging"
   git archive d61a0724bbd682a790c49a80ed1392821ecdca6a \
     charts/postgres "$graph/sources/console" | tar -xf - -C "$preview/native"
@@ -282,7 +282,7 @@ and responses private.
 | `https://github.com/stanimirivanov/perfeng-environment.git` | `ENV_REVISION` | `gitops/environments/checkout-439` |
 | `https://github.com/stanimirivanov/perfeng-environment.git` | `8a61a8e02733dc90214bc94eca9de36f7862a3ae` | `charts/seaweedfs` |
 | `https://github.com/stanimirivanov/perfeng-environment.git` | `d61a0724bbd682a790c49a80ed1392821ecdca6a` | `charts/postgres` |
-| `https://github.com/stanimirivanov/perfeng-k8s.git` | `8678185529e58226663d6d253b19c9423fed6e4e` | `charts/control-plane` |
+| `https://github.com/stanimirivanov/perfeng-k8s.git` | `5a57925f573977500c7ff9c21c51f921efdf325d` | `charts/control-plane` |
 
 The owner supplies `argo-source-access.json` only after all four observations
 succeed. Include exactly these fields.
@@ -771,7 +771,7 @@ selected policy bytes with the bounded object read.
   trap 'rm -rf -- "$temporary"' EXIT
 
   GIT_ALLOW_PROTOCOL= GIT_NO_REPLACE_OBJECTS=1 git -C "$K8S_ROOT" show \
-    8678185529e58226663d6d253b19c9423fed6e4e:bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json \
+    5a57925f573977500c7ff9c21c51f921efdf325d:bundles/local-kind-checkout/1.1.1/policies/checkout-smoke.json \
     > "$temporary/reviewed.json"
   printf '%s  %s\n' e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1 \
     "$temporary/reviewed.json" | sha256sum --check --status

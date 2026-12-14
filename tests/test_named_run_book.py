@@ -19,7 +19,7 @@ from tests.named_run_fixture import CI_CLAIMS, CI_ISSUER, SESSION, TOKEN, gatewa
 from tests.named_workload_fixture import tracking
 from tests.test_named_preparation_book import application_status, uid
 
-PACKAGE_REVISION = "8678185529e58226663d6d253b19c9423fed6e4e"
+PACKAGE_REVISION = "5a57925f573977500c7ff9c21c51f921efdf325d"
 CONTRACT_REVISION = "badd9206a88a48042dda54a25c6e362088d23858"
 LOCK = ROOT / "deployments/checkout-439.json"
 APP = "perfeng-checkout-439-control-plane"
@@ -281,8 +281,8 @@ def second_package(private: Path, source: Path, *, defect="") -> tuple[Path, Pat
     package = deployment["runtimePackage"]
     bundle_dir = checkout / bundle["path"]
     package_dir = checkout / package["path"]
-    bundle.update(path="bundles/local-kind-checkout/1.1.1", version="1.1.1")
-    package.update(path="packages/runtime-inputs/local-kind-checkout-1.1.1", version="1.1.1")
+    bundle.update(path="bundles/local-kind-checkout/1.1.2", version="1.1.2")
+    package.update(path="packages/runtime-inputs/local-kind-checkout-1.1.2", version="1.1.2")
     revised_bundle = checkout / bundle["path"]
     revised_package = checkout / package["path"]
     shutil.copytree(bundle_dir, revised_bundle)

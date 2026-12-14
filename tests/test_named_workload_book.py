@@ -97,7 +97,7 @@ class NamedWorkloadBookTests(unittest.TestCase):
                         "-C",
                         env["K8S_ROOT"],
                         "show",
-                        f"{preparation_book.POLICY_REVISION}:bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json",
+                        f"{preparation_book.POLICY_REVISION}:bundles/local-kind-checkout/1.1.1/policies/checkout-smoke.json",
                     ],
                     timeout=10,
                 )

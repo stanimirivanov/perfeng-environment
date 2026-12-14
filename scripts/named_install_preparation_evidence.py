@@ -15,8 +15,8 @@ PG_ENDPOINT = f"{gitops.POSTGRES_HOST}:5432"
 POLICY_KEY = "policies/checkout-api/1.0.0/performance-policy.json"
 POLICY_SHA256 = "e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1"
 POLICY_SIZE = 498
-PACKAGE_REVISION = "8678185529e58226663d6d253b19c9423fed6e4e"
-PACKAGE_PATH = "bundles/local-kind-checkout/1.1.0/policies/checkout-smoke.json"
+PACKAGE_REVISION = "5a57925f573977500c7ff9c21c51f921efdf325d"
+PACKAGE_PATH = "bundles/local-kind-checkout/1.1.1/policies/checkout-smoke.json"
 PACKAGE_REPOSITORY = "https://github.com/stanimirivanov/perfeng-k8s.git"
 
 

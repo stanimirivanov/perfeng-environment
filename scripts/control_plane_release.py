@@ -450,7 +450,8 @@ def checkout_profile(
     ).hexdigest()
     selected = {
         "id": "local-kind-checkout-linux",
-        "version": version,
+        # The named Linux profile keeps its own version across runtime package revisions.
+        "version": "1.1.0" if infrastructure else "1.0.0",
         "sha256": hashlib.sha256(raw_descriptor).hexdigest(),
         "fingerprint": fingerprint,
     }

@@ -449,7 +449,7 @@ definition = "sha256:9a51a30028a2301a9fee18044da8cdcd95768fd1422358a3c6f4a3eb82d
 id = "script:scripts/control_plane_release.py"
 owner = "Control-plane operations"
 purpose = "Validate the immutable local control-plane deployment selection."
-definition = "sha256:7786188acabf734c43156971a353d4bab4ee04c85047e05b002897807c78fc1c"
+definition = "sha256:ab7fab841a67812f3c36bc85d72431f9b757af3a2c402da4752e697c12da803b"
 
 [[routes]]
 id = "script:scripts/control_plane_runtime.py"
@@ -473,7 +473,7 @@ definition = "sha256:bade719f6d0b86109ad5bbd7ec1889f15c7927bae5a1eea1ccb92c710f1
 id = "script:scripts/gitops.py"
 owner = "Control-plane operations"
 purpose = "Validate, bootstrap and inspect local GitOps and render reviewed checkout inputs offline."
-definition = "sha256:711b3f3686440a23201e01657fe2ebb61aa42bef674b9fde95470e116f603db1"
+definition = "sha256:651da6fe8852202e2bea19eb867d72a9e470eefb8ebf6b8bd9cc5860ce623d6c"
 
 [[routes]]
 id = "script:scripts/infrastructure_release.py"
@@ -1531,7 +1531,7 @@ definition = "sha256:a5146b96dbae847518b89517ca9b443aa6dc55de3e34a45c6c399c9c63f
 id = "workflow:.github/workflows/validate.yml#validate/step-11"
 owner = "CI runner setup"
 purpose = "Install checksum-verified Helm for workload fixtures and offline rendering."
-definition = "sha256:64f5160754a31c4e968ad6abbd2a33943182850e7b4b5886cb052e1fd0567af6"
+definition = "sha256:783c3a22eacb383ddc6f09edef6d23a5df7f6ddb373dc60f4656248f81603995"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-12"
