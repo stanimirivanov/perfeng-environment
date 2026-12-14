@@ -1531,7 +1531,7 @@ definition = "sha256:a5146b96dbae847518b89517ca9b443aa6dc55de3e34a45c6c399c9c63f
 id = "workflow:.github/workflows/validate.yml#validate/step-11"
 owner = "CI runner setup"
 purpose = "Install checksum-verified Helm for workload fixtures and offline rendering."
-definition = "sha256:64f5160754a31c4e968ad6abbd2a33943182850e7b4b5886cb052e1fd0567af6"
+definition = "sha256:783c3a22eacb383ddc6f09edef6d23a5df7f6ddb373dc60f4656248f81603995"
 
 [[routes]]
 id = "workflow:.github/workflows/validate.yml#validate/step-12"
