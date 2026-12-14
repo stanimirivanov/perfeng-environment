@@ -281,8 +281,8 @@ def second_package(private: Path, source: Path, *, defect="") -> tuple[Path, Pat
     package = deployment["runtimePackage"]
     bundle_dir = checkout / bundle["path"]
     package_dir = checkout / package["path"]
-    bundle.update(path="bundles/local-kind-checkout/1.1.1", version="1.1.1")
-    package.update(path="packages/runtime-inputs/local-kind-checkout-1.1.1", version="1.1.1")
+    bundle.update(path="bundles/local-kind-checkout/1.1.2", version="1.1.2")
+    package.update(path="packages/runtime-inputs/local-kind-checkout-1.1.2", version="1.1.2")
     revised_bundle = checkout / bundle["path"]
     revised_package = checkout / package["path"]
     shutil.copytree(bundle_dir, revised_bundle)
