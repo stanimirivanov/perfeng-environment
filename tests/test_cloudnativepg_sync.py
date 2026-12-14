@@ -30,8 +30,8 @@ class CloudNativePGSyncTest(unittest.TestCase):
             [
                 REVISION,
                 REVISION,
-                "8678185529e58226663d6d253b19c9423fed6e4e",
-                "8678185529e58226663d6d253b19c9423fed6e4e",
+                "5a57925f573977500c7ff9c21c51f921efdf325d",
+                "5a57925f573977500c7ff9c21c51f921efdf325d",
             ],
         )
         self.assertNotIn("syncPolicy", app["spec"])
