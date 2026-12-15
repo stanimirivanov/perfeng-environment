@@ -30,7 +30,7 @@ network staging. The release verifier reads Git objects at the pinned revisions.
 | Deployment Lock | [`checkout-439.json`](../deployments/checkout-439.json), SHA-256 `059625227ce8d5c8c7ef21108e7711f26298dc04e7ed649d39e59bfed7e1419b` |
 | Infrastructure | [`kind-perfeng-checkout`](https://github.com/stanimirivanov/k8s-infrastructure/blob/e0d3cfa938b0d408e149345185582f811c57ec90/docs/registered-kind-targets.md#qualify-the-perfeng-checkout-profile) at `e0d3cfa938b0d408e149345185582f811c57ec90`. The disposable declaration proposes HTTPS port `18459`. |
 | Control Plane | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7`. [Qualification receipt](https://github.com/stanimirivanov/perfeng-control-plane/issues/384#issuecomment-7329989515) |
-| Console | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-console@sha256:e0b8fea288ae665da8b3e0aeefd699e5a6eb963b453b5e019b461dc3b66dd3e0`. [Publication receipt](https://github.com/stanimirivanov/perfeng-console/actions/runs/46849993163/attempts/1) |
+| Console | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-console@sha256:d99e50bcc82667b227f65f3b68b3de5e7c4c76dba6fb1c10db7afe3010ef8b38`. [Publication receipt](https://github.com/stanimirivanov/perfeng-console/actions/runs/49595350188/attempts/1) |
 | Packaging | Deployment `5a57925f573977500c7ff9c21c51f921efdf325d`, chart 0.5.0, bundle and package 1.1.1, provenance `ddf30f7b82df3467c5ba7b0a308fe7a08970e70b`. [Packaging review](https://github.com/stanimirivanov/perfeng-k8s/pull/83) |
 
 The named PostgreSQL chart and access rules, Keycloak, HTTPS routes and
@@ -896,7 +896,7 @@ Keep the owner receipt outside Git. Repeat the owner probe after a change to
 the Pod, container, endpoint or trust input. If Console's CA ConfigMap changes,
 the mounted `subPath` files must also match its current bytes. Obtain an
 approved Console rollout if the mounted files still contain the prior trust.
-[Console runtime and mounted files](https://github.com/stanimirivanov/perfeng-console/blob/b06f4a6f0e78eff696043b788b788d87344e3bdf/docs/development/named-console-image.md#runtime-inputs)
+[Console runtime and mounted files](https://github.com/stanimirivanov/perfeng-console/blob/fb814e6dcaa2aac447267e5cd8935d9d92f6b963/docs/development/named-console-image.md#runtime-inputs)
 [Cilium Gateway API](https://github.com/cilium/cilium/tree/v1.20.3/operator/pkg/gateway-api)
 
 Use the same read-only live command for first verification and resume. Set
@@ -1226,6 +1226,6 @@ sync and health observations. Record the independent authenticated journey in
 [fresh target in #443]: https://github.com/stanimirivanov/perfeng-environment/issues/443
 
 [named ci admission]: https://github.com/stanimirivanov/perfeng-control-plane/blob/1d031b227fd3828f910406e42e50c7986a0023b5/docs/named-checkout-admission.md
-[named console api]: https://github.com/stanimirivanov/perfeng-console/blob/b06f4a6f0e78eff696043b788b788d87344e3bdf/tools/server/run-routes.ts
+[named console api]: https://github.com/stanimirivanov/perfeng-console/blob/fb814e6dcaa2aac447267e5cd8935d9d92f6b963/tools/server/run-routes.ts
 [original-attempt recovery]: https://github.com/stanimirivanov/perfeng-control-plane/issues/376
 [packaging #78]: https://github.com/stanimirivanov/perfeng-k8s/issues/78

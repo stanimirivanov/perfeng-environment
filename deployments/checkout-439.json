@@ -37,9 +37,9 @@
   },
   "console": {
     "sourceRepository": "https://github.com/stanimirivanov/perfeng-console.git",
-    "sourceRevision": "b06f4a6f0e78eff696043b788b788d87344e3bdf",
-    "image": "ghcr.io/stanimirivanov/perfeng-console@sha256:e0b8fea288ae665da8b3e0aeefd699e5a6eb963b453b5e019b461dc3b66dd3e0",
-    "configDigest": "sha256:0c773125770f1b43098cff900f8db8e57394c3a4c8238f9b0adc58a7047332d6",
-    "publicationRun": "https://github.com/stanimirivanov/perfeng-console/actions/runs/46849993163/attempts/1"
+    "sourceRevision": "fb814e6dcaa2aac447267e5cd8935d9d92f6b963",
+    "image": "ghcr.io/stanimirivanov/perfeng-console@sha256:d99e50bcc82667b227f65f3b68b3de5e7c4c76dba6fb1c10db7afe3010ef8b38",
+    "configDigest": "sha256:554bd7dd3b7bb902ff050a582574801bf95cbc666eae1dd2a3900f289f5c7633",
+    "publicationRun": "https://github.com/stanimirivanov/perfeng-console/actions/runs/49595350188/attempts/1"
   }
 }

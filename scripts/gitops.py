@@ -608,6 +608,7 @@ def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
 
     roots = {"seaweedfs": "perf-platform", "sample-sut": "perf-sut"}
     destinations = {**roots, **dict.fromkeys(NAMED_CHECKOUT_NATIVE, "perf-platform")}
+    console_patch = None
     for workload, namespace in destinations.items():
         filename = f"{workload}-application.yaml"
         resources.append(filename)
@@ -671,7 +672,7 @@ def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
             actual_source = spec["source"]
             if workload == "console" and isinstance(actual_source, dict):
                 actual_source = actual_source.copy()
-                validate_named_console_pod_patch(actual_source.pop("kustomize", None))
+                console_patch = actual_source.pop("kustomize", None)
             if actual_source != source:
                 raise ValueError(f"Invalid named checkout native source {workload}")
         source_file = NAMED_CHECKOUT_NATIVE[workload]
@@ -711,8 +712,7 @@ def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
         or containers[0].get("name") != "console"
     ):
         raise ValueError("Invalid named checkout Console Deployment container")
-    if containers[0].get("image") != release.console.image:
-        raise ValueError("Console Deployment image differs from the named checkout Deployment Lock")
+    validate_named_console_pod_patch(console_patch, containers[0]["image"], release.console.image)
     resources.append("control-plane-application.yaml")
     validate_control_plane_application(
         load_yaml(directory_path / "control-plane-application.yaml"), release, named_checkout=True
@@ -727,7 +727,7 @@ def validate_named_checkout_graph(root: Path) -> tuple[str, ...]:
     return (*paths, *(f"{directory}/{name}" for name in ("kustomization.yaml", *resources)))
 
 
-def validate_named_console_pod_patch(kustomize: Any) -> None:
+def validate_named_console_pod_patch(kustomize: Any, base_image: str, selected_image: str) -> None:
     """Require file mounts and anonymous image pulls for the public Console."""
     message = "Invalid named checkout Console Pod patch"
     try:
@@ -769,6 +769,12 @@ def validate_named_console_pod_patch(kustomize: Any) -> None:
         },
         {"op": "remove", "path": "/spec/template/spec/imagePullSecrets"},
     ]
+    if base_image != selected_image:
+        path = "/spec/template/spec/containers/0/image"
+        expected_operations[:0] = [
+            {"op": "test", "path": path, "value": base_image},
+            {"op": "replace", "path": path, "value": selected_image},
+        ]
     if kustomize != {"patches": [{"target": target, "patch": patch}]} or json.dumps(
         operations, sort_keys=True
     ) != json.dumps(expected_operations, sort_keys=True):
