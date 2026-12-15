@@ -473,7 +473,7 @@ definition = "sha256:bade719f6d0b86109ad5bbd7ec1889f15c7927bae5a1eea1ccb92c710f1
 id = "script:scripts/gitops.py"
 owner = "Control-plane operations"
 purpose = "Validate, bootstrap and inspect local GitOps and render reviewed checkout inputs offline."
-definition = "sha256:8fdb5499f01c7ce5cb8317d05647a4da2bc82e08312d81bba0f87802135c5c10"
+definition = "sha256:0e09ad5c2c2c9ff461d70e48db5f7993e7b1276fb719bcb53dadc85880978f81"
 
 [[routes]]
 id = "script:scripts/infrastructure_release.py"

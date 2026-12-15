@@ -27,7 +27,7 @@ network staging. The release verifier reads Git objects at the pinned revisions.
 
 | Input | Reviewed selection |
 | --- | --- |
-| Deployment Lock | [`checkout-439.json`](../deployments/checkout-439.json), SHA-256 `059625227ce8d5c8c7ef21108e7711f26298dc04e7ed649d39e59bfed7e1419b` |
+| Deployment Lock | [`checkout-439.json`](../deployments/checkout-439.json), SHA-256 `43ab199e05e03c3444cfa73f7e9291860430a5095a241543aef8369e22a246da` |
 | Infrastructure | [`kind-perfeng-checkout`](https://github.com/stanimirivanov/k8s-infrastructure/blob/e0d3cfa938b0d408e149345185582f811c57ec90/docs/registered-kind-targets.md#qualify-the-perfeng-checkout-profile) at `e0d3cfa938b0d408e149345185582f811c57ec90`. The disposable declaration proposes HTTPS port `18459`. |
 | Control Plane | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7`. [Qualification receipt](https://github.com/stanimirivanov/perfeng-control-plane/issues/384#issuecomment-7329989515) |
 | Console | Linux AMD64 `ghcr.io/stanimirivanov/perfeng-console@sha256:d99e50bcc82667b227f65f3b68b3de5e7c4c76dba6fb1c10db7afe3010ef8b38`. [Publication receipt](https://github.com/stanimirivanov/perfeng-console/actions/runs/49595350188/attempts/1) |
@@ -80,7 +80,7 @@ The following block exits on the first failure and removes its temporary files.
 (
   set -euo pipefail
   printf '%s\n' \
-    '059625227ce8d5c8c7ef21108e7711f26298dc04e7ed649d39e59bfed7e1419b  deployments/checkout-439.json' |
+    '43ab199e05e03c3444cfa73f7e9291860430a5095a241543aef8369e22a246da  deployments/checkout-439.json' |
     sha256sum --check
   test "$(git rev-parse HEAD)" = "$ENV_REVISION"
   test -z "$(git status --porcelain --untracked-files=no)"
