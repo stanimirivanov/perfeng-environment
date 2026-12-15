@@ -23,6 +23,8 @@ spec:
           namespace: perf-platform
         patch: |-
           [
+            {"op": "test", "path": "/spec/template/spec/containers/0/image", "value": "ghcr.io/stanimirivanov/perfeng-console@sha256:e0b8fea288ae665da8b3e0aeefd699e5a6eb963b453b5e019b461dc3b66dd3e0"},
+            {"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": "ghcr.io/stanimirivanov/perfeng-console@sha256:d99e50bcc82667b227f65f3b68b3de5e7c4c76dba6fb1c10db7afe3010ef8b38"},
             {
               "op": "replace",
               "path": "/spec/template/spec/containers/0/volumeMounts",

@@ -13,7 +13,7 @@
   },
   "controlPlaneSelection": {
     "path": "deployments/checkout-439.json",
-    "sha256": "059625227ce8d5c8c7ef21108e7711f26298dc04e7ed649d39e59bfed7e1419b"
+    "sha256": "43ab199e05e03c3444cfa73f7e9291860430a5095a241543aef8369e22a246da"
   },
   "keycloakImage": "quay.io/keycloak/keycloak@sha256:4da21f9a53bcbac1026a0d654b740a81e98e5de4c45457076acc74b4d94b1551"
 }
